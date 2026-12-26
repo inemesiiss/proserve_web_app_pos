@@ -1,178 +1,93 @@
 import { useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { QRCodeCanvas } from "qrcode.react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import ReceiptPrinter from "@/components/food/components/Print/PrintReceipt"; // <-- correct import path
-import { useFoodOrder } from "@/context/food/FoodOrderProvider";
-import { useDeviceSettings } from "@/hooks/useDeviceSettings";
+import { formatCurrency } from "@/function/reusables/reuseables";
+import type { PaymentMethod } from "@/store/api/Transaction";
+
+export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  cash: "Cash",
+  gcash: "GCash",
+  maya: "Maya",
+};
 
 interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
+  method: PaymentMethod;
   total: number;
-  selectedPrinter: string; // pass printer name
+  saving: boolean;
+  /** Called once the cashier has checked that the money arrived */
+  onPaid: (reference: string) => void;
 }
-
-type PaymentMethod = "none" | "card" | "qrph" | "maya";
 
 export default function PaymentModal({
   isOpen,
   onClose,
+  method,
   total,
-  selectedPrinter,
+  saving,
+  onPaid,
 }: PaymentModalProps) {
-  const { clearOrder } = useFoodOrder();
-  const {} = useDeviceSettings();
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("none");
-  const [isPaid, setIsPaid] = useState(false);
+  const [reference, setReference] = useState("");
+  const label = PAYMENT_LABELS[method];
 
   useEffect(() => {
-    if (!isOpen) {
-      setPaymentMethod("none");
-      setIsPaid(false);
-    }
+    if (isOpen) setReference("");
   }, [isOpen]);
 
-  const handlePayment = () => {
-    if (paymentMethod === "none") return;
-
-    setIsPaid(true);
-
-    // Only for cashless: trigger receipt printer
-    if (
-      paymentMethod === "maya" ||
-      paymentMethod === "qrph" ||
-      paymentMethod === "card"
-    ) {
-      onClose();
-    }
-
-    clearOrder();
-  };
-
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
+    <Dialog open={isOpen} onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogTitle>{label} payment</DialogTitle>
+        <p className="text-3xl font-bold text-green-600">
+          {formatCurrency(total)}
+        </p>
+        <DialogDescription>
+          Ask the customer to pay this amount to your store's {label} account.
+          Check that the money arrived in your account before you confirm.
+        </DialogDescription>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!saving) onPaid(reference.trim());
+          }}
+          className="space-y-4"
         >
-          <motion.div
-            className="bg-white rounded-2xl shadow-lg p-6 w-[90%] max-w-md relative"
-            initial={{ scale: 0.9, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.9, opacity: 0 }}
-          >
-            {!isPaid ? (
-              <>
-                <h2 className="text-xl font-bold mb-3 text-center">
-                  Choose Your Payment Method
-                </h2>
-
-                {paymentMethod === "none" && (
-                  <div className="flex flex-col items-center gap-4 mt-4">
-                    <motion.img
-                      src="/payments/maya.webp"
-                      alt="Maya"
-                      className="w-64 h-20 cursor-pointer hover:scale-105 transition rounded-xl shadow-md"
-                      onClick={() => setPaymentMethod("maya")}
-                    />
-                    <motion.img
-                      src="/payments/qrph.jfif"
-                      alt="QRPh"
-                      className="w-64 h-16 cursor-pointer hover:scale-105 transition"
-                      onClick={() => setPaymentMethod("qrph")}
-                    />
-                    <motion.img
-                      src="/payments/cards.png"
-                      alt="Card Payment"
-                      className="w-64 h-16 cursor-pointer hover:scale-105 transition"
-                      onClick={() => setPaymentMethod("card")}
-                    />
-
-                    <Button
-                      variant="outline"
-                      onClick={onClose}
-                      className="mt-2 border-gray-300 hover:bg-gray-100 w-64"
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
-
-                {/* QRPh / Maya / Card Payment Screens */}
-                {["qrph", "maya", "card"].includes(paymentMethod) && (
-                  <div className="text-center mt-4 space-y-3">
-                    <p className="font-semibold text-gray-700">
-                      {`Scan ${paymentMethod.toUpperCase()} QR to Pay ₱${total.toFixed(
-                        2
-                      )}`}
-                    </p>
-                    <div className="flex justify-center">
-                      <QRCodeCanvas
-                        value={`${paymentMethod}:cinema-payment:${Date.now()}`}
-                        size={180}
-                        bgColor="#ffffff"
-                        fgColor="#000000"
-                        level="M"
-                      />
-                    </div>
-                    {/* <Button
-                      onClick={handlePayment}
-                      className={`${
-                        paymentMethod === "maya"
-                          ? "bg-emerald-600"
-                          : paymentMethod === "qrph"
-                          ? "bg-green-600"
-                          : "bg-blue-600"
-                      } hover:opacity-90 text-white mt-3`}
-                    >
-                      Confirm Payment
-                    </Button> */}
-                    <div className="flex justify-center">
-                      {selectedPrinter && (
-                        <ReceiptPrinter
-                          mode="cashless"
-                          paymentValue={total}
-                          cashlessType={
-                            paymentMethod as "maya" | "qrph" | "card"
-                          }
-                          p_name={selectedPrinter}
-                          onSuccess={handlePayment}
-                        />
-                      )}
-                    </div>
-                    <Button
-                      variant="outline"
-                      onClick={() => setPaymentMethod("none")}
-                      className="mt-2 border-gray-300 hover:bg-gray-100 w-full"
-                    >
-                      ← Back
-                    </Button>
-                  </div>
-                )}
-              </>
-            ) : (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="text-center py-6"
-              >
-                <h2 className="text-xl font-bold text-green-600 mb-2">
-                  🎉 Payment Successful!
-                </h2>
-                <p className="text-gray-600 mb-4">
-                  Thank you for your purchase!
-                </p>
-              </motion.div>
-            )}
-
-            {/* 🔹 Cashless Receipt Printer */}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          <label className="block text-sm font-medium">
+            {label} reference number (optional)
+            <input
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+              maxLength={64}
+              autoComplete="off"
+              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base"
+            />
+          </label>
+          <div className="flex gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              disabled={saving}
+              onClick={onClose}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={saving}
+              className="flex-1 bg-green-600 text-white hover:bg-green-700"
+            >
+              {saving ? "Saving..." : "Payment received"}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

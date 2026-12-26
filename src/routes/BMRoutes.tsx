@@ -13,10 +13,8 @@ import BMSettings from "@/pages/branch_manager/Settings";
 
 // Branch Manager Reports
 import BMReportTransaction from "@/pages/branch_manager/reports/Transaction";
-import BMInventoryReport from "@/pages/branch_manager/reports/Inventory";
 import BMProductMixReport from "@/pages/branch_manager/reports/ProductReport";
 import BMAttendanceReport from "@/pages/branch_manager/reports/AttendanceReport";
-import BMDiscountPromotion from "@/pages/branch_manager/reports/DiscountPromotion";
 import BMSalesReport from "@/pages/branch_manager/reports/SalesReport";
 import BMCategory from "@/pages/branch_manager/Category";
 import BMComposition from "@/pages/branch_manager/Composition";
@@ -130,14 +128,6 @@ export const getBMRoutes = ({ setLoggedIn }: BMRoutesProps) => {
         }
       />
       <Route
-        path="/bm/reports/inventory"
-        element={
-          <ReportsLayout>
-            <BMInventoryReport />
-          </ReportsLayout>
-        }
-      />
-      <Route
         path="/bm/reports/product"
         element={
           <ReportsLayout>
@@ -150,14 +140,6 @@ export const getBMRoutes = ({ setLoggedIn }: BMRoutesProps) => {
         element={
           <ReportsLayout>
             <BMAttendanceReport />
-          </ReportsLayout>
-        }
-      />
-      <Route
-        path="/bm/reports/discount-promotion"
-        element={
-          <ReportsLayout>
-            <BMDiscountPromotion />
           </ReportsLayout>
         }
       />

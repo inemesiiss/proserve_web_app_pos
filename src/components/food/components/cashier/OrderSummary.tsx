@@ -153,7 +153,8 @@ export default function FoodOrderSummary() {
         const isVoided = item.isVoid;
         const isDiscounted = item.isDiscount;
         const discountAmt = item.itemTotalDiscount ?? 0;
-        const finalPrice = item.price * item.qty - discountAmt;
+        const finalPrice =
+          item.price * item.qty - discountAmt - (item.vatRemovedAmount ?? 0);
 
         return (
           <div

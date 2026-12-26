@@ -2,7 +2,20 @@ import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Printer, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  listPrinters,
+  printReceipt as sendToPrinter,
+  receiptPrinterName,
+} from "@/services/printer";
+import {
+  refreshCatalog,
+  syncSales,
+  unsentSales,
+  type UnsentSale,
+} from "@/services/posSync";
+import ManagerPasscodeModal from "@/components/food/modals/security/ManagerPasscodeModal";
+import { formatCurrency } from "@/function/reusables/reuseables";
+import { rememberShift } from "@/services/offlinePin";
 import {
   useLazyGetEodDetailsQuery,
   useConfirmEodMutation,
@@ -28,6 +41,7 @@ export default function EndOfDayModal({
   const [step, setStep] = useState<
     | "confirm"
     | "loading"
+    | "refused"
     | "summary"
     | "confirming"
     | "printing"
@@ -35,6 +49,9 @@ export default function EndOfDayModal({
     | "error"
   >("confirm");
   const [printError, setPrintError] = useState<string | null>(null);
+  // Sales the server does not take. A manager may close the shift without.
+  const [refused, setRefused] = useState<UnsentSale[]>([]);
+  const [askManager, setAskManager] = useState(false);
 
   // EOD data from APIs
   const [eodDetails, setEodDetails] = useState<
@@ -57,13 +74,15 @@ export default function EndOfDayModal({
     if (isOpen) {
       setStep("confirm");
       setPrintError(null);
+      setRefused([]);
+      setAskManager(false);
       setEodDetails(null);
       setEodConfirmData(null);
     }
   }, [isOpen]);
 
   // Step 1 -> Step 2: User clicks "Yes, End Shift" -> call GET get_eod_details
-  const handleConfirmEndShift = async () => {
+  const handleConfirmEndShift = async (withoutRefused = false) => {
     if (!branchId || !cashierSession?.cashierId) {
       setPrintError("Missing branch or cashier information.");
       setStep("error");
@@ -72,6 +91,23 @@ export default function EndOfDayModal({
 
     setStep("loading");
     try {
+      // The report is made on the server: every sale has to be there first
+      await refreshCatalog(); // the connection may be back already
+      await syncSales(true);
+      const unsent = await unsentSales();
+      const { waiting } = unsent;
+      if (waiting > 0) {
+        setPrintError(
+          `${waiting} offline ${waiting === 1 ? "sale has" : "sales have"} not been sent yet. Connect to the internet, then end the shift.`,
+        );
+        setStep("error");
+        return;
+      }
+      setRefused(unsent.refused);
+      if (unsent.refused.length > 0 && !withoutRefused) {
+        setStep("refused");
+        return;
+      }
       const result = await triggerGetEodDetails({
         branchId,
         cashierId: cashierSession.cashierId,
@@ -110,6 +146,7 @@ export default function EndOfDayModal({
 
       if (result.success && result.data) {
         setEodConfirmData(result.data);
+        void rememberShift(branchId, cashierSession.cashierId, false);
         // Now print the receipt with purchases
         await printReceipt(result.data);
       } else {
@@ -146,15 +183,20 @@ export default function EndOfDayModal({
   const generateEndOfDayReceipt = (
     data: NonNullable<ConfirmEodResponse["data"]>,
   ): string => {
-    const branchName = localStorage.getItem("branchName") || "All Branches";
-    const cashierName = cashierSession?.cashierFullname || "All Cashier";
-    const terminalId = localStorage.getItem("terminalId") || "#123456789";
+    let branchName = "";
+    try {
+      const format = JSON.parse(localStorage.getItem("receipt_format") || "{}");
+      branchName = format?.b_name || "";
+    } catch {
+      // The report is right without the name
+    }
+    const cashierName = cashierSession?.cashierFullname || "";
     const dateNow = dayjs().format("MMMM DD, YYYY");
     const dateTimeNow = dayjs().format("MM/DD/YYYY hh:mm:ss A");
 
     // Title
     let receipt = "\n";
-    receipt += centerText("Printed Report Template ( 80MM Size )") + "\n\n";
+    receipt += centerText("END OF DAY REPORT") + "\n\n";
 
     // Separator
     receipt += "-".repeat(LINE_WIDTH) + "\n\n";
@@ -162,7 +204,7 @@ export default function EndOfDayModal({
     // Header Info
     receipt += ` Name of Branch : ${branchName}\n`;
     receipt += ` Reported Date  : ${dateNow}\n`;
-    receipt += ` Terminal ID    : ${terminalId}\n`;
+    receipt += ` Report No.     : ${data.tracking_num}\n`;
     receipt += ` Cashier Name   : ${cashierName}\n\n`;
 
     // Table Header
@@ -185,7 +227,7 @@ export default function EndOfDayModal({
 
     purchases.forEach((t: EodPurchase) => {
       const dateStr = dayjs(t.completed_at).format("MM/DD/YY, hh:mm A");
-      const orNum = (t.invoice_num || "N/A").slice(0, 13);
+      const orNum = (t.invoice_num || "N/A").slice(-13);
       const disc = safeNum(t.total_items_discount);
       const vatEx = safeNum(t.vat_exempt_sales);
       const grand = safeNum(t.grand_total);
@@ -227,9 +269,22 @@ export default function EndOfDayModal({
     receipt += ` Total Sales:        ${formatPeso(safeNum(data.total_sales))}\n`;
     receipt += ` Total Cash:         ${formatPeso(safeNum(data.total_cash))}\n`;
     receipt += ` Total Cashless:     ${formatPeso(safeNum(data.total_cashless))}\n`;
+    receipt += `   GCash:            ${formatPeso(safeNum(data.total_gcash))}\n`;
+    receipt += `   Maya:             ${formatPeso(safeNum(data.total_maya))}\n`;
     receipt += ` Total Discount:     ${formatPeso(safeNum(data.total_discount))}\n`;
     receipt += ` Net Sales:          ${formatPeso(safeNum(data.net_sales))}\n`;
-    receipt += ` Init Cash Fund:     ${formatPeso(safeNum(data.init_cash_fund))}\n\n`;
+    receipt += ` Init Cash Fund:     ${formatPeso(safeNum(data.init_cash_fund))}\n`;
+    const cashRefunds = safeNum(data.cash_refunds);
+    if (cashRefunds > 0) {
+      // Not in the sales above: those were sales of earlier shifts
+      receipt += ` Refunds Paid:       -${formatPeso(cashRefunds)}\n`;
+    }
+    receipt += ` Cash in Drawer:     ${formatPeso(safeNum(data.init_cash_fund) + safeNum(data.total_cash) - cashRefunds)}\n\n`;
+    if (refused.length > 0) {
+      const total = refused.reduce((sum, s) => sum + s.total, 0);
+      receipt += ` NOT INCLUDED: ${refused.length} sale(s), ${formatPeso(total)}\n`;
+      receipt += " The server did not take them yet.\n\n";
+    }
 
     receipt += "=".repeat(LINE_WIDTH) + "\n\n";
 
@@ -250,7 +305,7 @@ export default function EndOfDayModal({
     setStep("printing");
     try {
       const receipt = generateEndOfDayReceipt(data);
-      const printerName = deviceSettings.receiptPrinter || "";
+      const printerName = receiptPrinterName(deviceSettings.receiptPrinter);
 
       if (!printerName) {
         // Fallback: browser print
@@ -278,7 +333,7 @@ export default function EndOfDayModal({
       }
 
       // Tauri native printing
-      const printers: string[] = await invoke("list_printers");
+      const printers = await listPrinters();
 
       if (!printers || printers.length === 0) {
         setPrintError(
@@ -296,7 +351,7 @@ export default function EndOfDayModal({
         return;
       }
 
-      await invoke("print_receipt", { printerName, content: receipt });
+      await sendToPrinter(printerName, receipt, LINE_WIDTH);
 
       setStep("success");
       setTimeout(() => onConfirm(), 2000);
@@ -368,7 +423,7 @@ export default function EndOfDayModal({
                     Cancel
                   </Button>
                   <Button
-                    onClick={handleConfirmEndShift}
+                    onClick={() => handleConfirmEndShift()}
                     className="flex-1 py-3 rounded-xl font-semibold bg-orange-600 hover:bg-orange-700 text-white"
                   >
                     Yes, End Shift
@@ -387,6 +442,51 @@ export default function EndOfDayModal({
                 <p className="text-sm text-gray-500 mt-2">
                   Please wait while we fetch your EOD details.
                 </p>
+              </div>
+            )}
+
+            {/* Some sales were refused by the server */}
+            {step === "refused" && (
+              <div className="p-8 text-center">
+                <AlertCircle className="w-12 h-12 text-amber-600 mx-auto mb-4" />
+                <h2 className="text-xl font-bold text-gray-800 mb-2">
+                  {refused.length === 1
+                    ? "1 sale is not on the server"
+                    : `${refused.length} sales are not on the server`}
+                </h2>
+                <p className="text-sm text-gray-500 mb-4">
+                  The server refused {refused.length === 1 ? "it" : "them"}.
+                  With a manager PIN you can end the shift without
+                  {refused.length === 1 ? " it" : " them"}. Nothing is deleted:
+                  this terminal keeps trying, and a sale that is taken later is
+                  added to this shift as a late sale.
+                </p>
+                <ul className="text-left text-sm max-h-48 overflow-y-auto border rounded-lg divide-y mb-6">
+                  {refused.map((sale) => (
+                    <li key={sale.id} className="p-3">
+                      <div className="flex justify-between font-medium">
+                        <span>{sale.invoice}</span>
+                        <span>{formatCurrency(sale.total)}</span>
+                      </div>
+                      <p className="text-xs text-red-600">{sale.error}</p>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-3">
+                  <Button
+                    variant="outline"
+                    onClick={onClose}
+                    className="flex-1 py-3 rounded-xl font-semibold"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={() => setAskManager(true)}
+                    className="flex-1 py-3 rounded-xl font-semibold bg-orange-600 hover:bg-orange-700 text-white"
+                  >
+                    Continue with PIN
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -488,6 +588,15 @@ export default function EndOfDayModal({
                         minimumFractionDigits: 2,
                       })}
                     </span>
+                    {Number(eodDetails.cash_refunds) > 0 && (
+                      <>
+                        {" "}
+                        &middot; Cash refunds for earlier shifts:{" "}
+                        <span className="font-semibold text-red-700">
+                          -{formatCurrency(eodDetails.cash_refunds!)}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -640,6 +749,14 @@ export default function EndOfDayModal({
               </div>
             )}
           </motion.div>
+          <ManagerPasscodeModal
+            isOpen={askManager}
+            onClose={() => setAskManager(false)}
+            onSuccess={() => handleConfirmEndShift(true)}
+            textMessage="Manager PIN to end the shift without these sales"
+            branchId={branchId}
+            startSession={false}
+          />
         </motion.div>
       )}
     </AnimatePresence>

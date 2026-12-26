@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,7 +21,14 @@ import {
   useGetBranchUsersQuery,
   useVerifyPasscodeMutation,
 } from "@/store/api/User";
-import type { VerifiedUser } from "@/store/api/User";
+import type { UserOption, VerifiedUser } from "@/store/api/User";
+import { isConnectionError } from "@/services/posSync";
+import {
+  loadPinUsers,
+  rememberPin,
+  savePinUsers,
+  verifyPinOffline,
+} from "@/services/offlinePin";
 
 // Manager session storage keys
 const MANAGER_SESSION_KEY = "manager_session";
@@ -55,10 +62,13 @@ export const clearManagerSession = (): void => {
 interface ManagerPasscodeModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (verifiedUser: VerifiedUser) => void;
+  /** The PIN is for a request the server checks again. Never keep it. */
+  onSuccess: (verifiedUser: VerifiedUser, pin: string) => void;
   textMessage?: string;
   digitCount?: number;
   branchId?: number;
+  /** False when the PIN only approves one thing and does not sign in */
+  startSession?: boolean;
 }
 
 export default function ManagerPasscodeModal({
@@ -68,6 +78,7 @@ export default function ManagerPasscodeModal({
   textMessage = "Please enter your passcode to continue.",
   digitCount = 6,
   branchId = 1,
+  startSession = true,
 }: ManagerPasscodeModalProps) {
   // Check for existing manager session
   // const [savedSession, setSavedSession] = useState<ManagerSession | null>(null);
@@ -89,13 +100,26 @@ export default function ManagerPasscodeModal({
   // }, [isOpen]);
 
   // Fetch branch users from API
-  const { data: branchUsers = [], isLoading: isLoadingUsers } =
+  const { data: serverUsers, isLoading: isLoadingUsers } =
     useGetBranchUsersQuery(
       { branchId, role: "Manager" },
       {
         skip: !isOpen,
       },
     );
+
+  // Keep the list on this terminal for when there is no connection
+  const [savedUsers, setSavedUsers] = useState<UserOption[]>([]);
+  useEffect(() => {
+    if (serverUsers) {
+      savePinUsers("managers", branchId, serverUsers).catch(console.error);
+    } else if (isOpen) {
+      loadPinUsers("managers", branchId)
+        .then(setSavedUsers)
+        .catch(console.error);
+    }
+  }, [serverUsers, branchId, isOpen]);
+  const branchUsers = serverUsers ?? savedUsers;
 
   // Verify passcode mutation
   const [verifyPasscode, { isLoading: isVerifying }] =
@@ -164,20 +188,31 @@ export default function ManagerPasscodeModal({
 
     try {
       // Call API to verify passcode using user id (not branch user id)
-      const result = await verifyPasscode({
-        branchId,
-        userId: selectedUserData.userId, // Use userId field for verification
-        passCode: passcode.join(""),
-      }).unwrap();
+      const pin = passcode.join("");
+      const { userId } = selectedUserData; // Use userId field for verification
+      let result: VerifiedUser;
+      try {
+        result = await verifyPasscode({
+          branchId,
+          userId,
+          passCode: pin,
+        }).unwrap();
+        rememberPin(branchId, userId, pin, result).catch(console.error);
+      } catch (err) {
+        if (!isConnectionError(err)) throw err;
+        result = await verifyPinOffline(branchId, userId, pin);
+      }
 
       // Use the fullName from dropdown data (selectedUserData) as it's more reliable
       const displayName = selectedUserData.fullName || result.fullName;
 
       // Save manager session to localStorage
-      saveManagerSession({
-        managerId: result.branchUserId,
-        managerFullName: displayName,
-      });
+      if (startSession) {
+        saveManagerSession({
+          managerId: result.branchUserId,
+          managerFullName: displayName,
+        });
+      }
 
       // Clear state and call success callback
       setPasscode([]);
@@ -186,20 +221,23 @@ export default function ManagerPasscodeModal({
       // setShowSwitchUser(false);
 
       // Return result with the correct fullName from dropdown
-      onSuccess({
-        ...result,
-        fullName: displayName,
-      });
+      onSuccess(
+        {
+          ...result,
+          fullName: displayName,
+        },
+        pin,
+      );
       onClose();
     } catch (err: any) {
       // Handle API error
       setError(true);
-      setErrorMessage(err?.data?.message || "Invalid passcode");
+      setErrorMessage(err?.data?.message || err?.message || "Invalid passcode");
       setPasscode([]);
       setTimeout(() => {
         setError(false);
         setErrorMessage("");
-      }, 2000);
+      }, 4000);
     }
   };
 

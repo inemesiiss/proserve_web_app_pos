@@ -5,7 +5,6 @@ import FoodLayout from "@/components/food/layout";
 import HomeCashierPage from "@/pages/food/cashier/HomeCashierPage";
 import FoodTransactionPage from "@/pages/food/cashier/TransactionCashierPage";
 import CustomerTransactionView from "@/pages/food/cashier/CustomerTransactionView";
-import PreparationPage from "@/pages/food/preparation/Preparation";
 import DirectorySelection from "@/pages/BranchDirectory";
 
 interface FoodRoutesProps {
@@ -47,14 +46,6 @@ export const getFoodRoutes = ({ setLoggedIn }: FoodRoutesProps) => (
           showUpperNavBar={false}
         >
           <CustomerTransactionView />
-        </FoodLayout>
-      }
-    />
-    <Route
-      path="/food/kitchen"
-      element={
-        <FoodLayout setLoggedIn={setLoggedIn} showOrderSummary={false}>
-          <PreparationPage />
         </FoodLayout>
       }
     />

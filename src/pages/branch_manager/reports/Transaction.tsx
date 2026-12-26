@@ -97,6 +97,7 @@ function BMReportTransaction() {
       search: searchQuery,
       page: currentPage,
       page_size: pageSize,
+      refunded: activeTab === "refund",
       ...(filters.cashier && { cashier: filters.cashier }),
       ...(filters.start_date && { start_date: filters.start_date }),
       ...(filters.end_date && { end_date: filters.end_date }),
@@ -110,9 +111,6 @@ function BMReportTransaction() {
       { purchase: selectedPurchaseId! },
       { skip: !selectedPurchaseId },
     );
-  if (purchaseItemsData) {
-    console.log("Purchase Items Data:", purchaseItemsData);
-  }
 
   // Transform purchase items for modal display
   const transformedItems = (purchaseItemsData?.data || []).map(
@@ -136,6 +134,7 @@ function BMReportTransaction() {
       is_refunded: item.is_refunded || false,
       refunded_at: item.refunded_at || undefined,
       refund_reason: item.refund_reason || undefined,
+      refunded_by_name: item.refunded_by_name || undefined,
       variants: item.variants.map((v) => ({
         name: v.product.prod_name,
         price: parseFloat(v.calculated_price),
@@ -211,7 +210,7 @@ function BMReportTransaction() {
         minute: "2-digit",
       }),
       or: row.invoice_num,
-      branch: `Branch ${row.branch}`,
+      branch: row.branch_name || `Branch ${row.branch}`,
       amount:
         typeof row._original?.grand_total !== "undefined"
           ? Number(row._original.grand_total)
@@ -224,7 +223,7 @@ function BMReportTransaction() {
         typeof row._original?.total_items_discount !== "undefined"
           ? Number(row._original.total_items_discount)
           : Number(row.total_items_discount),
-      cashier: row.cashier || "N/A",
+      cashier: row.cashier_name || "N/A",
       total_price:
         typeof row._original?.total_price !== "undefined"
           ? Number(row._original.total_price)
@@ -257,6 +256,10 @@ function BMReportTransaction() {
         typeof row._original?.digital_cash_received !== "undefined"
           ? Number(row._original.digital_cash_received)
           : Number(row.digital_cash_received),
+      payment_method: row._original?.payment_method,
+      payment_reference: row._original?.payment_reference,
+      order_discount: row._original?.order_discount,
+      order_discount_by_name: row._original?.order_discount_by_name,
       id: row.id, // Add purchase ID for refund functionality
     };
     setSelectedTransaction(modalData);
@@ -285,11 +288,14 @@ function BMReportTransaction() {
       <div className="flex items-center justify-between mb-4">
         <TabsHeader
           tabs={[
-            { value: "completed", label: "Completed (12)" },
-            { value: "refund", label: "Refund" },
+            { value: "completed", label: "All sales" },
+            { value: "refund", label: "Refunds" },
           ]}
           value={activeTab}
-          onChange={setActiveTab}
+          onChange={(tab) => {
+            setActiveTab(tab);
+            setCurrentPage(1);
+          }}
         />
         <Search
           placeholder="Search by Invoice Number"

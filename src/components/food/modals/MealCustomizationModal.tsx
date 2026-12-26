@@ -53,7 +53,9 @@ export default function MealCustomizationModal({
       });
       setSelectedOptions(defaults);
     }
-  }, [isOpen, meal]);
+    // Only when another meal opens: a screen refresh must not undo choices
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, meal?.id]);
 
   if (!meal) return null;
 

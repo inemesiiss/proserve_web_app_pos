@@ -100,3 +100,7 @@ export const formatDecimal = (
 
   return numValue.toFixed(2);
 };
+
+/** YYYY-MM-DD in local time. toISOString() gives the UTC day, which is still
+ * yesterday until 8 AM in the Philippines. */
+export const isoDay = (d: Date = new Date()) => d.toLocaleDateString("en-CA");

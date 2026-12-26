@@ -1,6 +1,5 @@
 import {
   BookText,
-  Package,
   Users,
   ClipboardList,
   DollarSign,
@@ -23,11 +22,8 @@ export const reportNavs = [
     path: "/bm/reports/transaction",
     icon: <DollarSign className="w-6 h-6" />,
   },
-  {
-    label: "Inventory",
-    path: "/bm/reports/inventory",
-    icon: <Package className="w-6 h-6" />,
-  },
+  // Inventory has no stock data in the API yet, and Discount & Promotions
+  // no page behind it. Add them here once they show real data.
   {
     label: "Product Report",
     path: "/bm/reports/product",
@@ -38,9 +34,4 @@ export const reportNavs = [
     path: "/bm/reports/attendance",
     icon: <Users className="w-6 h-6" />,
   },
-  // {
-  //   label: "Discount & Promotions",
-  //   path: "/bm/reports/discount-promotion",
-  //   icon: <Users className="w-6 h-6" />,
-  // },
 ];

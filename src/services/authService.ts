@@ -1,11 +1,14 @@
 import api from "./api";
 import { viewUser } from "@/store/auth/authSlice";
 import { store } from "@/store";
+import axios from "axios";
 
 export interface LoginCredentials {
   email: string;
   password: string;
 }
+
+const SAVED_USER_KEY = "auth_user";
 
 export interface User {
   id: number;
@@ -56,6 +59,8 @@ export interface UserResponse {
   role: number;
   branch: number;
   br_format: BranchReceiptFormat;
+  /** Supplier lines at the end of every receipt. Not sent by older servers. */
+  receipt_footer?: string[];
 }
 
 class AuthService {
@@ -88,6 +93,8 @@ class AuthService {
     } catch (error) {
       console.error("Logout error:", error);
       // Even if logout fails, we should clear local state
+    } finally {
+      localStorage.removeItem(SAVED_USER_KEY);
     }
   }
 
@@ -106,6 +113,10 @@ class AuthService {
           "receipt_format",
           JSON.stringify(response.data.br_format),
         );
+        localStorage.setItem(
+          "receipt_footer",
+          JSON.stringify(response.data.receipt_footer ?? []),
+        );
 
         store.dispatch(
           viewUser({
@@ -115,10 +126,26 @@ class AuthService {
           }),
         );
       }
-      return {
-        id: response.data.id,
-      };
+      const user = { id: response.data.id };
+      localStorage.setItem(SAVED_USER_KEY, JSON.stringify(user));
+      return user;
     } catch (error) {
+      // No answer from the server is not the same as "signed out": let a
+      // terminal that was signed in open without a connection.
+      const status = axios.isAxiosError(error) && error.response?.status;
+      if (axios.isAxiosError(error) && (!status || status >= 502)) {
+        const saved = localStorage.getItem(SAVED_USER_KEY);
+        if (saved) {
+          store.dispatch(
+            viewUser({
+              role: localStorage.getItem("role") ?? "",
+              client: localStorage.getItem("client") ?? "",
+              branch: localStorage.getItem("branch") ?? "",
+            }),
+          );
+          return JSON.parse(saved);
+        }
+      }
       throw new Error("Failed to fetch user data");
     }
   }
@@ -128,7 +155,7 @@ class AuthService {
    */
   async refreshToken(): Promise<void> {
     try {
-      await api.post("/api/user/refresh/");
+      await api.post("/api/user/refresh-token/");
     } catch (error) {
       throw new Error("Session expired. Please login again.");
     }

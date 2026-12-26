@@ -22,7 +22,14 @@ import {
   useGetBranchUsersQuery,
   useVerifyPasscodeMutation,
 } from "@/store/api/User";
-import type { VerifiedUser } from "@/store/api/User";
+import type { UserOption, VerifiedUser } from "@/store/api/User";
+import { isConnectionError } from "@/services/posSync";
+import {
+  loadPinUsers,
+  rememberPin,
+  savePinUsers,
+  verifyPinOffline,
+} from "@/services/offlinePin";
 import {
   saveCashierSession,
   updateCashierActivity,
@@ -75,13 +82,26 @@ export default function SecurityPasscodeModal({
   }, [isOpen]);
 
   // Fetch branch users from API
-  const { data: branchUsers = [], isLoading: isLoadingUsers } =
+  const { data: serverUsers, isLoading: isLoadingUsers } =
     useGetBranchUsersQuery(
       { branchId, role: "cashier" },
       {
         skip: !isOpen,
       },
     );
+
+  // Keep the list on this terminal for when there is no connection
+  const [savedUsers, setSavedUsers] = useState<UserOption[]>([]);
+  useEffect(() => {
+    if (serverUsers) {
+      savePinUsers("cashiers", branchId, serverUsers).catch(console.error);
+    } else if (isOpen) {
+      loadPinUsers("cashiers", branchId)
+        .then(setSavedUsers)
+        .catch(console.error);
+    }
+  }, [serverUsers, branchId, isOpen]);
+  const branchUsers = serverUsers ?? savedUsers;
 
   // Verify passcode mutation
   const [verifyPasscode, { isLoading: isVerifying }] =
@@ -150,11 +170,20 @@ export default function SecurityPasscodeModal({
 
     try {
       // Call API to verify passcode using user id (not branch user id)
-      const result = await verifyPasscode({
-        branchId,
-        userId: selectedUserData.userId, // Use userId field for verification
-        passCode: passcode.join(""),
-      }).unwrap();
+      const pin = passcode.join("");
+      const { userId } = selectedUserData; // Use userId field for verification
+      let result: VerifiedUser;
+      try {
+        result = await verifyPasscode({
+          branchId,
+          userId,
+          passCode: pin,
+        }).unwrap();
+        rememberPin(branchId, userId, pin, result).catch(console.error);
+      } catch (err) {
+        if (!isConnectionError(err)) throw err;
+        result = await verifyPinOffline(branchId, userId, pin);
+      }
 
       // Use the fullName from dropdown data (selectedUserData) as it's more reliable
       // The verify API may not always return the fullname
@@ -187,12 +216,12 @@ export default function SecurityPasscodeModal({
     } catch (err: any) {
       // Handle API error
       setError(true);
-      setErrorMessage(err?.data?.message || "Invalid passcode");
+      setErrorMessage(err?.data?.message || err?.message || "Invalid passcode");
       setPasscode([]);
       setTimeout(() => {
         setError(false);
         setErrorMessage("");
-      }, 2000);
+      }, 4000);
     }
   };
 

@@ -24,6 +24,77 @@ fn init_db(conn: &Connection) {
             error_msg  TEXT
         );"
     ).expect("Failed to create offline_transactions table");
+
+    // Added for databases made by older versions. Existing sales stay as is.
+    let has_ref = conn
+        .prepare("SELECT client_ref FROM offline_transactions LIMIT 0")
+        .is_ok();
+    if !has_ref {
+        conn.execute_batch("ALTER TABLE offline_transactions ADD COLUMN client_ref TEXT;")
+            .expect("Failed to add client_ref column");
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS offline_transactions_ref ON offline_transactions (client_ref);"
+    ).expect("Failed to create client_ref index");
+}
+
+/// Save a sale before it is sent. The same client_ref is only stored once.
+fn insert_sale(db: &Connection, client_ref: &str, payload: &str) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT OR IGNORE INTO offline_transactions (client_ref, payload, status) VALUES (?1, ?2, 'pending')",
+        rusqlite::params![client_ref, payload],
+    )?;
+    db.query_row(
+        "SELECT id FROM offline_transactions WHERE client_ref = ?1",
+        rusqlite::params![client_ref],
+        |row| row.get(0),
+    )
+}
+
+/// Sales the server does not have yet: waiting, or refused earlier.
+fn unsent_sales(db: &Connection) -> rusqlite::Result<Vec<OfflineTransaction>> {
+    db.prepare(
+        "SELECT id, payload, status, created_at, synced_at, error_msg FROM offline_transactions WHERE status IN ('pending', 'failed') ORDER BY id ASC"
+    )?
+    .query_map([], |row| {
+        Ok(OfflineTransaction {
+            id: row.get(0)?,
+            payload: row.get(1)?,
+            status: row.get(2)?,
+            created_at: row.get(3)?,
+            synced_at: row.get(4)?,
+            error_msg: row.get(5)?,
+        })
+    })?
+    .collect()
+}
+
+fn update_sale(db: &Connection, id: i64, status: &str, error: Option<&str>) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE offline_transactions SET status = ?2, error_msg = ?3,
+            synced_at = CASE WHEN ?2 = 'synced' THEN datetime('now','localtime') END
+         WHERE id = ?1",
+        rusqlite::params![id, status, error],
+    )
+}
+
+#[command]
+fn save_sale(state: tauri::State<'_, AppState>, client_ref: String, payload: String) -> Result<i64, String> {
+    let db = state.db.lock().map_err(|e| format!("DB lock error: {}", e))?;
+    insert_sale(&db, &client_ref, &payload).map_err(|e| format!("DB insert error: {}", e))
+}
+
+#[command]
+fn get_unsent_sales(state: tauri::State<'_, AppState>) -> Result<Vec<OfflineTransaction>, String> {
+    let db = state.db.lock().map_err(|e| format!("DB lock error: {}", e))?;
+    unsent_sales(&db).map_err(|e| format!("DB query error: {}", e))
+}
+
+#[command]
+fn set_sale_status(state: tauri::State<'_, AppState>, id: i64, status: String, error: Option<String>) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| format!("DB lock error: {}", e))?;
+    update_sale(&db, id, &status, error.as_deref()).map_err(|e| format!("DB update error: {}", e))?;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -401,8 +472,39 @@ pub fn run() {
             get_pending_transactions,
             mark_transaction_synced,
             mark_transaction_failed,
-            get_pending_count
+            get_pending_count,
+            save_sale,
+            get_unsent_sales,
+            set_sale_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_database_is_upgraded_and_keeps_its_sales() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE offline_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                synced_at TEXT, error_msg TEXT);
+             INSERT INTO offline_transactions (payload, status) VALUES ('old1', 'failed'), ('old2', 'pending');"
+        ).unwrap();
+        init_db(&db);
+        init_db(&db); // starting again changes nothing
+
+        let id = insert_sale(&db, "a", "new").unwrap();
+        assert_eq!(insert_sale(&db, "a", "copy").unwrap(), id);
+        let sales = unsent_sales(&db).unwrap();
+        assert_eq!(sales.iter().map(|s| s.payload.as_str()).collect::<Vec<_>>(), ["old1", "old2", "new"]);
+
+        update_sale(&db, id, "synced", None).unwrap();
+        assert_eq!(unsent_sales(&db).unwrap().len(), 2);
+    }
 }

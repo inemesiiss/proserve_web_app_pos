@@ -19,7 +19,7 @@ export default function CustomerTransactionView() {
     meals,
     products,
     subTotal,
-    totalDiscount,
+    totals,
     grandTotal,
     orderTotalDiscount,
   } = useFoodOrder();
@@ -73,7 +73,8 @@ export default function CustomerTransactionView() {
               {activeItems.map((item, idx) => {
                 const itemTotal = item.price * item.qty;
                 const discount = item.itemTotalDiscount || 0;
-                const finalPrice = itemTotal - discount;
+                const finalPrice =
+                  itemTotal - discount - (item.vatRemovedAmount ?? 0);
 
                 return (
                   <motion.div
@@ -156,10 +157,17 @@ export default function CustomerTransactionView() {
           </div>
 
           {/* Item Discounts */}
-          {totalDiscount > 0 && (
+          {totals.itemDiscountTotal > 0 && (
             <div className="flex justify-between text-sm text-green-600 mb-1">
               <span>Item Discount</span>
-              <span>-₱{totalDiscount.toFixed(2)}</span>
+              <span>-₱{totals.itemDiscountTotal.toFixed(2)}</span>
+            </div>
+          )}
+
+          {totals.vatRemoved > 0 && (
+            <div className="flex justify-between text-sm text-green-600 mb-1">
+              <span>VAT removed (SC/PWD)</span>
+              <span>-₱{totals.vatRemoved.toFixed(2)}</span>
             </div>
           )}
 

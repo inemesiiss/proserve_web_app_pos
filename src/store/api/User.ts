@@ -6,7 +6,6 @@ import { baseQueryWithReauth } from "./baseQueryWithReauth";
 interface BranchUserResponse {
   id: number;
   fullname: string | null;
-  password: number | null;
   status: number;
   branch: number;
   user: number; // user ID - used for verification API
@@ -96,6 +95,7 @@ export const userApi = createApi({
       query: ({ branchId, role }) => ({
         url: `/transactions/cashier/get_branch_users?bid=${branchId}&roles=${role}`,
         method: "GET",
+        timeout: 8_000,
       }),
       transformResponse: (response: BranchUsersApiResponse) => {
         return transformBranchUsers(response.data || []);
@@ -105,13 +105,15 @@ export const userApi = createApi({
 
     /**
      * Mutation: Verify user passcode
-     * GET /api/transactions/cashier/get_user_details?branchId=1&userId=1&passCode=123456
+     * POST /api/transactions/cashier/get_user_details/
      * Validates user PIN and returns user details
      */
     verifyPasscode: builder.mutation<VerifiedUser, VerifyPasscodeParams>({
       query: ({ branchId, userId, passCode }) => ({
-        url: `/transactions/cashier/get_user_details?branchId=${branchId}&userId=${userId}&passCode=${passCode}`,
-        method: "GET",
+        url: `/transactions/cashier/get_user_details/`,
+        method: "POST",
+        body: { branchId, userId, passCode }, // never in the address: that is logged
+        timeout: 8_000,
       }),
       transformResponse: (response: VerifyPasscodeApiResponse) => {
         const data = response.data;

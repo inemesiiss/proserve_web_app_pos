@@ -1,5 +1,6 @@
 import { fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import type { BaseQueryFn } from "@reduxjs/toolkit/query";
+import { toast } from "sonner";
 import { logout } from "../auth/authSlice";
 import {
   sessionExpiryManager,
@@ -48,6 +49,16 @@ export const baseQueryWithReauth: BaseQueryFn<any, unknown, unknown> = async (
 
     const refreshResult = await refreshPromise;
 
+    if (
+      refreshResult?.error &&
+      refreshResult.error.status !== 401 &&
+      refreshResult.error.status !== 403
+    ) {
+      // The connection dropped or the server is restarting. That is not an
+      // expired session, so do not sign the cashier out.
+      return refreshResult;
+    }
+
     if (refreshResult?.error) {
       // Notify user about session expiration before logging out
       const errorMessage = parseTokenExpiryError(refreshResult.error);
@@ -62,6 +73,14 @@ export const baseQueryWithReauth: BaseQueryFn<any, unknown, unknown> = async (
 
     // Retry the original request
     result = await baseQuery(args, api, extraOptions);
+  }
+
+  // Many forms ignore errors, so say it here when something is not allowed
+  if (result.error?.status === 403) {
+    const data = result.error.data as { message?: string } | undefined;
+    toast.error(data?.message || "You do not have access to this.", {
+      id: "no-access",
+    });
   }
 
   return result;

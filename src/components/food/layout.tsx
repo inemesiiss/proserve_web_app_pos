@@ -1,5 +1,7 @@
 // Removed settings modal/button logic
+import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
+import { startPosSync } from "@/services/posSync";
 import type { ReactNode } from "react";
 import UpperNavBar from "./components/cashier/UpperNavBar";
 import FoodOrderSummary from "./components/cashier/OrderSummary";
@@ -20,6 +22,12 @@ export default function FoodLayout({
 }: LayoutProps) {
   const location = useLocation();
   const isTransactionPage = location.pathname.startsWith("/food/transaction");
+
+  // Keep products, prices and unsent sales in sync on every POS screen
+  useEffect(() => {
+    const branchId = Number(localStorage.getItem("branch"));
+    if (branchId) return startPosSync(branchId);
+  }, []);
 
   return (
     <div className="flex flex-col h-screen bg-gray-50">

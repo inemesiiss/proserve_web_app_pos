@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { X, Percent, DollarSign } from "lucide-react";
-import SecurityPasscodeModal from "./SecurityPasscodeModal";
+import ManagerPasscodeModal from "./ManagerPasscodeModal";
+import type { VerifiedUser } from "@/store/api/User";
 
 interface ManualDiscountModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface ManualDiscountModalProps {
     type: "percentage" | "fixed";
     value: number;
     note: string;
+    approvedBy: number;
   }) => void;
   itemName: string;
   itemPrice: number;
@@ -81,12 +83,13 @@ export default function ManualDiscountModal({
     setShowPasscodeModal(true);
   };
 
-  const handlePasscodeSuccess = () => {
+  const handlePasscodeSuccess = (manager: VerifiedUser) => {
     const value = parseFloat(discountValue);
     onApplyDiscount({
       type: discountType,
       value,
       note: note.trim(),
+      approvedBy: manager.userId,
     });
     handleClose();
   };
@@ -326,13 +329,13 @@ export default function ManualDiscountModal({
       </AnimatePresence>
 
       {/* Passcode Modal */}
-      <SecurityPasscodeModal
+      <ManagerPasscodeModal
         isOpen={showPasscodeModal}
         onClose={() => setShowPasscodeModal(false)}
         onSuccess={handlePasscodeSuccess}
-        correctCode="123456"
         textMessage="Enter manager code to authorize discount"
-        digitCount={6}
+        branchId={Number(localStorage.getItem("branch"))}
+        startSession={false}
       />
     </>
   );

@@ -2,18 +2,19 @@ import { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { Printer, CheckCircle2, AlertCircle } from "lucide-react";
 import { useFoodOrder } from "@/context/food/FoodOrderProvider";
-import { invoke } from "@tauri-apps/api/core";
+import { listPrinters, printReceipt } from "@/services/printer";
 import dayjs from "dayjs";
 import type { BranchReceiptFormat } from "@/services/authService";
 
 type PaymentMode = "cash" | "cashless";
-type CashlessType = "maya" | "qrph" | "card";
+type CashlessType = "gcash" | "maya";
 
 interface ReceiptPrinterProps {
   mode?: PaymentMode; // defaults to 'cash'
   cashReceived?: number; // only for cash
   paymentValue?: number; // only for cashless
   cashlessType?: CashlessType; // only for cashless
+  paymentReference?: string; // GCash or Maya reference number
   p_name: string;
   invoiceNum?: string; // invoice number from transaction
   orderNum?: string; // order number
@@ -26,21 +27,25 @@ export default function ReceiptPrinter({
   cashReceived = 0,
   paymentValue = 0,
   cashlessType,
+  paymentReference = "",
   p_name,
   invoiceNum = "",
   orderNum = "",
   cashierName = "Cashier",
   onSuccess,
 }: ReceiptPrinterProps) {
-  const { meals, products, subTotal, totalDiscount, grandTotal, clearOrder } =
-    useFoodOrder();
+  const {
+    meals,
+    products,
+    totals,
+    totalDiscount,
+    orderTotalDiscountInfo,
+    clearOrder,
+  } = useFoodOrder();
+  const { subTotal, grandTotal, vatableSales, vatAmount, vatExemptSales } =
+    totals;
 
-  // VAT Calculations (12% VAT)
-  const vatRate = 0.12;
-  const vatableSales = subTotal / (1 + vatRate);
-  const vatAmount = subTotal - vatableSales;
-  const vatExemptSales = 0;
-  const totalItems = meals.length + products.length;
+  const totalItems = totals.itemCount;
 
   const effectivePayment = mode === "cashless" ? paymentValue : cashReceived;
   const change = mode === "cash" ? effectivePayment - grandTotal : 0;
@@ -48,7 +53,7 @@ export default function ReceiptPrinter({
   const allItems = [
     ...meals.map((i) => ({ ...i, type: "Meal" })),
     ...products.map((i) => ({ ...i, type: "Ala Carte" })),
-  ];
+  ].filter((i) => !i.isVoid); // removed items were not sold
 
   const [isPrinting, setIsPrinting] = useState(false);
   const [printSuccess, setPrintSuccess] = useState(false);
@@ -111,32 +116,35 @@ export default function ReceiptPrinter({
       return label + " ".repeat(Math.max(1, gap)) + value;
     }
 
-    // Use receipt format values or fallback to defaults
-    const branchName = rf?.b_name || "KIOSK OUTPUT RECEIPT";
-    const companyName = rf?.c_name || "Proserv  Food Retail";
-    const addr = rf?.address || "Unit 11-A GF Century Plaza";
-    const vatTin = rf?.vat_reg_tin || "123-456-000-000";
-    const vatDate = rf?.vat_reg_date || "05/05/2020";
-    const minVal = rf?.min || "123456789000000";
+    let footer: string[] = [];
+    try {
+      footer = JSON.parse(localStorage.getItem("receipt_footer") || "[]");
+    } catch (e) {
+      console.error("Failed to parse receipt_footer:", e);
+    }
+
+    // Only what is filled in under Branch > Receipt. A receipt must never
+    // show a made-up TIN or permit number.
+    const addr = rf?.address;
+    const vatTin = rf?.vat_reg_tin;
+    const vatDate = rf?.vat_reg_date;
+    const minVal = rf?.min;
 
     // ── HEADER (centered by printer) ──
     let receipt = ALIGN_CENTER;
-    receipt += branchName + "\n\n";
-    receipt += companyName + "\n";
+    if (rf?.b_name) receipt += rf.b_name + "\n\n";
+    if (rf?.c_name) receipt += rf.c_name + "\n";
+    if (addr) receipt += addr + "\n";
 
-    if (rf?.l_address !== false) {
-      receipt += addr + "\n";
-    }
-
-    if (rf?.t_vat_sales !== false) {
+    if (vatTin) {
       receipt += `VAT Reg. TIN: ${vatTin}` + "\n";
     }
 
-    if (rf?.vat_reg_date !== null && rf?.vat_reg_date !== undefined) {
+    if (vatDate) {
       receipt += `VAT Reg. Date: ${vatDate}` + "\n";
     }
 
-    if (rf?.min && rf.min !== null) {
+    if (minVal) {
       receipt += `MIN: ${minVal}` + "\n";
     }
 
@@ -179,6 +187,11 @@ export default function ReceiptPrinter({
       receipt += padLR("Discount:", `-${totalDiscount.toFixed(2)}`) + "\n";
     }
 
+    if (totals.vatRemoved > 0) {
+      receipt +=
+        padLR("Less VAT (SC/PWD):", `-${totals.vatRemoved.toFixed(2)}`) + "\n";
+    }
+
     if (rf?.t_vat_sales !== false) {
       receipt += padLR("VAT Sales:", vatableSales.toFixed(2)) + "\n";
     }
@@ -203,6 +216,9 @@ export default function ReceiptPrinter({
           `Payment (${cashlessType?.toUpperCase() || "CASHLESS"}):`,
           paymentValue.toFixed(2),
         ) + "\n";
+      if (paymentReference) {
+        receipt += `Ref #: ${paymentReference}\n`;
+      }
     }
 
     if (rf?.t_change !== false) {
@@ -242,6 +258,13 @@ export default function ReceiptPrinter({
       receipt += padLR("Change:", change.toFixed(2)) + "\n\n";
     }
 
+    if (orderTotalDiscountInfo?.discountCategory === "sc-pwd") {
+      const { discountCardNum, customerName } = orderTotalDiscountInfo;
+      receipt += `SC/PWD ID: ${discountCardNum ?? ""}\n`;
+      if (customerName) receipt += `SC/PWD Name: ${customerName}\n`;
+      receipt += "\nSignature: " + "_".repeat(lineWidth - 11) + "\n\n";
+    }
+
     // ── SIGNATURE LINES ──
     if (rf?.line !== false) {
       const underline = "_".repeat(Math.max(10, lineWidth - 12));
@@ -265,27 +288,8 @@ export default function ReceiptPrinter({
     receipt += "This serves as your invoice." + "\n\n";
     receipt += SEP + "\n\n";
 
-    // ── QR CODE (centered) ──
-    if (rf?.qr !== false) {
-      receipt += "Scan for your feedback" + "\n";
-      if (rf?.qr_image) {
-        receipt += "[QR CODE]" + "\n\n";
-      } else {
-        receipt += "[QR CODE PLACEHOLDER]" + "\n\n";
-      }
-    }
-
-    receipt += SEP + "\n\n";
-
-    // ── FOOTER / SUPPLIER INFO (centered, fixed mandatory values) ──
-    receipt += "ProServ Communication" + "\n";
-    receipt += "Unit 11-A GF Century Plaza" + "\n";
-    receipt += "Perea Makati City, Philippines" + "\n";
-    receipt += "Marikao Luzada 1014 PHL" + "\n";
-    receipt += "VAT Reg. TIN: 123-456-000-000" + "\n";
-    receipt += "VAT Reg. Date: 05/05/2020" + "\n";
-    receipt += "Accred No: 0000-000000000-000000" + "\n";
-    receipt += "PTU No.: ARSP202300168" + "\n\n";
+    // ── FOOTER / SUPPLIER INFO (from the receipt footer on the server) ──
+    if (footer.length > 0) receipt += footer.join("\n") + "\n\n";
 
     return receipt;
   };
@@ -304,7 +308,7 @@ export default function ReceiptPrinter({
       setPrintError(null);
 
       console.log("🔍 [PrintReceipt] Fetching available printers...");
-      const printers: string[] = await invoke("list_printers");
+      const printers = await listPrinters();
       console.log("✅ [PrintReceipt] Available printers:", printers);
 
       if (!printers || printers.length === 0) {
@@ -332,10 +336,6 @@ export default function ReceiptPrinter({
         "✅ [PrintReceipt] Printer verified, constructing receipt...",
       );
 
-      // TODO: Save transaction to database here before printing
-      // Example: await invoke('save_transaction', { invoiceNum, orderNum, grandTotal, items: allItems, ... });
-      console.log("💾 [PrintReceipt] Saving transaction (TODO: implement)");
-
       // Generate plain text receipt
       const receipt = generateTextReceipt();
 
@@ -343,7 +343,12 @@ export default function ReceiptPrinter({
         "📝 [PrintReceipt] Receipt content generated, sending to printer:",
         p_name,
       );
-      await invoke("print_receipt", { printerName: p_name, content: receipt });
+      const width =
+        JSON.parse(localStorage.getItem("deviceSettings") ?? "{}")
+          .receiptPrinterSize === 88
+          ? 48
+          : 32;
+      await printReceipt(p_name, receipt, width);
 
       console.log("✅ [PrintReceipt] Print command sent successfully");
 
@@ -406,16 +411,28 @@ export default function ReceiptPrinter({
               Printing Failed
             </p>
             <p className="text-gray-700 text-sm">{printError}</p>
+            {invoiceNum && (
+              <p className="mt-2 text-gray-700 text-sm">
+                The sale is already saved as {invoiceNum}.
+              </p>
+            )}
           </div>
-          <button
-            onClick={() => {
-              setPrintError(null);
-              setIsPrinting(false);
-            }}
-            className="mt-4 px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition-colors"
-          >
-            Try Again
-          </button>
+          <div className="flex justify-center gap-3">
+            <button
+              onClick={handlePrint}
+              className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition-colors"
+            >
+              Try Again
+            </button>
+            {invoiceNum && (
+              <button
+                onClick={() => onSuccess?.()}
+                className="px-6 py-2 border border-gray-300 rounded-lg font-semibold"
+              >
+                Finish without receipt
+              </button>
+            )}
+          </div>
         </div>
       </motion.div>
     );

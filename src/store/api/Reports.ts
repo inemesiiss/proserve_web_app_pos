@@ -48,6 +48,8 @@ export interface SalesDashboardResponse {
     cash_sales: number;
     total_discount: number;
     average_transaction_value: number;
+    /** Not sent by older servers */
+    payment_channels?: Record<"cash" | "gcash" | "maya", number>;
     top_products_by_sales: TopProduct[];
     top_products_by_qty: TopProduct[];
     top_cashiers: TopCashier[];
@@ -63,6 +65,27 @@ export interface SalesDashboardResponse {
     today_pct_change: number;
   };
   message?: string;
+}
+
+export interface ProductSalesParams {
+  bid: number;
+  search?: string;
+  start_date?: string;
+  end_date?: string;
+  page: number;
+  page_size: number;
+}
+
+export interface ProductSalesResponse {
+  count: number;
+  results: {
+    branch_prod_id: number | null;
+    name: string | null;
+    category: string | null;
+    branch: string;
+    total_qty: number;
+    total_sales: number;
+  }[];
 }
 
 export interface MonthlySalesItem {
@@ -131,6 +154,7 @@ export const reportsApi = createApi({
         start_date,
         end_date,
         cashier,
+        refunded,
       }) => {
         let url = `/transactions/reports/get_transactions_per_branch?bid=${bid}&page_size=${page_size}&page=${page}`;
         if (search) {
@@ -144,6 +168,9 @@ export const reportsApi = createApi({
         }
         if (cashier) {
           url += `&cashier=${cashier}`;
+        }
+        if (refunded) {
+          url += "&refunded=1";
         }
         return {
           url,
@@ -266,10 +293,19 @@ export const reportsApi = createApi({
      * Body params:
      *  - purchase: purchase id (optional, if provided refunds entire purchase)
      *  - purchase_items: array of purchase item ids (optional, if provided refunds specific items)
+     *  - managerId, passCode: the manager who approves (needed with a branch manager login)
      */
     refundPurchase: builder.mutation<
-      { success: boolean },
-      { purchase?: string | number; purchase_items?: number[] }
+      { success: boolean; amount: number },
+      {
+        purchase?: string | number;
+        purchase_items?: number[];
+        reason?: string;
+        managerId?: number;
+        passCode?: string;
+        /** Open shift the cash comes from, null when not from a drawer */
+        drawer?: number | null;
+      }
     >({
       query: (data) => ({
         url: `/transactions/reports/refund_purchase/`,
@@ -277,6 +313,30 @@ export const reportsApi = createApi({
         body: data,
       }),
       invalidatesTags: ["reports"],
+    }),
+
+    /** The open drawers a cash refund can come from */
+    getRefundDrawers: builder.query<
+      {
+        needed: boolean;
+        drawers: { id: number; cashier: number; cashier_name: string }[];
+      },
+      number
+    >({
+      query: (purchase) => ({
+        url: "/transactions/reports/get_refund_drawers/",
+        params: { purchase },
+      }),
+      keepUnusedDataFor: 0,
+    }),
+
+    /** What each product sold in a branch, best first */
+    getProductSales: builder.query<ProductSalesResponse, ProductSalesParams>({
+      query: (params) => ({
+        url: "/transactions/reports/get_product_sales/",
+        params,
+      }),
+      providesTags: ["reports"],
     }),
 
     /**
@@ -341,7 +401,9 @@ export const {
   useGetSalesReportQuery,
   useGetSalesReportDetailsQuery,
   useRefundPurchaseMutation,
+  useGetRefundDrawersQuery,
   useGetSalesDashboardQuery,
+  useGetProductSalesQuery,
   useGetMonthlySalesQuery,
   useGetWeeklySalesQuery,
 } = reportsApi;

@@ -2,7 +2,7 @@
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useFoodOrder } from "@/context/food/FoodOrderProvider";
 import Header from "@/components/food/components/cashier/Header";
 import FoodSidebarNav from "@/components/food/components/cashier/SideBarNav";
@@ -15,17 +15,19 @@ import {
   Search,
   Loader2,
   ScanBarcode,
-  Package,
-  Receipt,
   X,
   ImageOff,
 } from "lucide-react";
+import { useCreateCashFundMutation } from "@/store/api/Transaction";
 import {
-  useGetBranchProductsQuery,
-  useCreateCashFundMutation,
-} from "@/store/api/Transaction";
-import { useGetCashierDiscountsQuery } from "@/store/api/Discounts";
-import type { CategorizedProduct } from "@/types/transaction";
+  filterProducts,
+  findByBarcode,
+  isConnectionError,
+  refreshCatalog,
+  usePos,
+  type CatalogProduct,
+} from "@/services/posSync";
+import { rememberShift } from "@/services/offlinePin";
 import { formatCurrency } from "@/function/reusables/reuseables";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useNavigate } from "react-router-dom";
@@ -48,6 +50,14 @@ const getImageUrl = (imagePath: string | null): string | null => {
   if (imagePath.startsWith("http")) return imagePath;
   return `${API_DOMAIN}${imagePath}`;
 };
+
+/** Longest pause between two characters of one scan */
+const SCANNER_GAP_MS = 100;
+
+/** Whether the customer has something to choose */
+const hasOptions = (product: CatalogProduct) =>
+  product.compositions?.some((comp) => (comp.variants?.length ?? 0) > 0) ??
+  false;
 
 // Reusable Product Image component with No Image placeholder
 const ProductImage = ({ src, alt }: { src: string | null; alt: string }) => {
@@ -98,18 +108,14 @@ export default function FoodTransactionPage() {
   const [branchId, setBranchId] = useState<number | null>(null);
   const [isCheckingBranch, setIsCheckingBranch] = useState(true);
 
-  // Fetch discounts when branch ID is available
-  const { data: discountsData } = useGetCashierDiscountsQuery(
-    { bid: branchId || 0 },
-    { skip: !branchId }, // Skip the query if no branchId
-  );
+  // Products, categories and discounts saved on this terminal
+  const catalog = usePos((s) => s.catalog);
+  const catalogError = usePos((s) => s.catalogError);
 
-  // Update available discounts when data is fetched
   useEffect(() => {
-    if (discountsData?.per_item_disc?.pwd_sc) {
-      setAvailableDiscounts(discountsData.per_item_disc.pwd_sc);
-    }
-  }, [discountsData, setAvailableDiscounts]);
+    if (catalog) setAvailableDiscounts(catalog.discounts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog]);
 
   // Cashier session state
   const [cashierSession, setCashierSession] = useState<CashierSession | null>(
@@ -347,6 +353,9 @@ export default function FoodTransactionPage() {
 
       setShowCashFundModal(false);
       setRequiresCashFund(false);
+      if (branchId) {
+        void rememberShift(branchId, cashierSession.cashierId, true);
+      }
       toast.success("Cash fund set successfully!", {
         description: `Starting amount: P${fundData.totalAmount.toLocaleString()}`,
         duration: 3000,
@@ -354,8 +363,10 @@ export default function FoodTransactionPage() {
     } catch (error: any) {
       console.error("Failed to create cash fund:", error);
       toast.error("Failed to set cash fund", {
-        description: error?.data?.message || "Please try again",
-        duration: 3000,
+        description: isConnectionError(error)
+          ? "Opening a shift needs an internet connection. After that you can sell offline."
+          : error?.data?.message || "Please try again",
+        duration: 6000,
       });
     }
   };
@@ -378,39 +389,31 @@ export default function FoodTransactionPage() {
   );
   const [selectedCategoryLabel, setSelectedCategoryLabel] = useState("All");
   const [selectedProduct, setSelectedProduct] =
-    useState<CategorizedProduct | null>(null);
+    useState<CatalogProduct | null>(null);
   const [showCustomizationModal, setShowCustomizationModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Scanner Mode State
-  const [scannerMode, setScannerMode] = useState<"product" | "order">(
-    "product",
-  );
-  const [isScannerEnabled, setIsScannerEnabled] = useState(false);
-  const scannerBufferRef = useRef<string>("");
-  const scannerTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // On by default: a scanner types much faster than a person, so it can always
+  // listen
+  const [isScannerEnabled, setIsScannerEnabled] = useState(true);
+  const scannerBufferRef = useRef("");
+  const lastKeyRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Debounce search to avoid too many API calls
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
-  // ✅ Fetch products from API with category and search filters
-  // Skip the query if branchId is not yet available
-  const {
-    data: apiProducts = [],
-    isLoading,
-    isFetching,
-    error,
-  } = useGetBranchProductsQuery(
-    {
-      branchId: branchId || 0,
-      category: selectedCategoryId,
-      search: debouncedSearch,
-    },
-    {
-      skip: !branchId, // Skip query until branchId is available
-    },
+  // Filtered on this terminal, so search and scanning also work offline
+  const apiProducts = useMemo(
+    () =>
+      filterProducts(
+        catalog?.products ?? [],
+        selectedCategoryId,
+        debouncedSearch,
+      ),
+    [catalog, selectedCategoryId, debouncedSearch],
   );
+  const isLoading = !catalog && !catalogError;
 
   // Handle category filter from sidebar
   const handleCategoryFilter = (
@@ -421,153 +424,61 @@ export default function FoodTransactionPage() {
     setSelectedCategoryLabel(categoryLabel);
   };
 
-  // 🔊 Handle scanned barcode - process the scanned code
-  const handleScannedCode = useCallback(
-    (scannedCode: string) => {
-      if (!scannedCode.trim()) return;
+  // Add what was scanned, whatever category or search is on the screen
+  const handleScannedCode = (code: string) => {
+    setSearchQuery(""); // the scanner also typed in the search box
+    const product = findByBarcode(catalog?.products ?? [], code);
+    if (!product) {
+      toast.error(`No product with barcode ${code}`, { duration: 3000 });
+      return;
+    }
+    handleAdd(product);
+    if (!hasOptions(product)) {
+      toast.success(`Added: ${product.prod_name}`, { duration: 1500 });
+    }
+  };
+  const onScanRef = useRef(handleScannedCode);
+  onScanRef.current = handleScannedCode;
 
-      console.log(
-        "📊 [Scanner] Scanned code:",
-        scannedCode,
-        "Mode:",
-        scannerMode,
-      );
-
-      if (scannerMode === "product") {
-        // Set the scanned code to search bar
-        setSearchQuery(scannedCode.trim());
-
-        // Focus the search input
-        if (searchInputRef.current) {
-          searchInputRef.current.focus();
-        }
-
-        toast.info(`🔍 Searching for: ${scannedCode.trim()}`, {
-          duration: 1500,
-        });
-      } else if (scannerMode === "order") {
-        // TODO: Handle order scanning - lookup order by code
-        toast.info(`📋 Order scan: ${scannedCode.trim()}`, {
-          description: "Order scanning coming soon!",
-          duration: 2000,
-        });
-      }
-    },
-    [scannerMode],
-  );
-
-  // 🔊 Scanner keyboard event listener
   useEffect(() => {
     if (!isScannerEnabled) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is typing in an input field (except our search input when in product mode)
-      const activeElement = document.activeElement;
-      const isInputField =
-        activeElement instanceof HTMLInputElement ||
-        activeElement instanceof HTMLTextAreaElement;
-
-      // Allow scanner input even when focused on search bar in product mode
-      if (
-        isInputField &&
-        scannerMode === "product" &&
-        activeElement !== searchInputRef.current
-      ) {
-        return;
-      }
-
-      // If typing in other inputs, ignore scanner
-      if (isInputField && scannerMode !== "product") {
-        return;
-      }
-
-      // Clear previous timeout
-      if (scannerTimeoutRef.current) {
-        clearTimeout(scannerTimeoutRef.current);
-      }
-
-      // Handle Enter key - process the scanned code
-      if (e.key === "Enter") {
-        e.preventDefault();
-        const scannedCode = scannerBufferRef.current;
+      const active = document.activeElement;
+      const typingElsewhere =
+        (active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement) &&
+        active !== searchInputRef.current;
+      // Something else is being asked, such as a PIN or the cash fund
+      const windowOpen = document.querySelector(
+        '[role="dialog"], [role="alertdialog"], .fixed.inset-0',
+      );
+      if (typingElsewhere || windowOpen) {
         scannerBufferRef.current = "";
+        return;
+      }
 
-        if (scannedCode.length > 0) {
-          handleScannedCode(scannedCode);
+      const now = Date.now();
+      if (now - lastKeyRef.current > SCANNER_GAP_MS) {
+        scannerBufferRef.current = ""; // a person typing, or a new scan
+      }
+      if (e.key === "Enter") {
+        const code = scannerBufferRef.current.trim();
+        scannerBufferRef.current = "";
+        if (code.length >= 3) {
+          e.preventDefault();
+          onScanRef.current(code);
         }
         return;
       }
-
-      // Ignore modifier keys and special keys
-      if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) {
-        return;
-      }
-
-      // Add character to buffer
+      if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) return;
+      lastKeyRef.current = now;
       scannerBufferRef.current += e.key;
-
-      // Set timeout to clear buffer if no more input (scanner is fast, typing is slow)
-      scannerTimeoutRef.current = setTimeout(() => {
-        // If buffer has content after timeout, it might be manual typing
-        // Clear it unless it looks like a complete barcode
-        if (scannerBufferRef.current.length < 3) {
-          scannerBufferRef.current = "";
-        }
-      }, 100); // 100ms - scanners are much faster than this
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      if (scannerTimeoutRef.current) {
-        clearTimeout(scannerTimeoutRef.current);
-      }
-    };
-  }, [isScannerEnabled, scannerMode, handleScannedCode]);
-
-  // 🔊 Auto-add product when search returns exactly one result (scanner mode)
-  useEffect(() => {
-    if (!isScannerEnabled || scannerMode !== "product") return;
-    if (!debouncedSearch || debouncedSearch.length < 3) return;
-    if (isFetching || isLoading) return;
-
-    // Check if we have exactly one product result
-    if (apiProducts.length === 1) {
-      const product = apiProducts[0];
-      const hasVariantsToCustomize = product.compositions?.some(
-        (comp) => comp.variants && comp.variants.length > 0,
-      );
-
-      if (hasVariantsToCustomize) {
-        // Open customization modal
-        setSelectedProduct(product);
-        setShowCustomizationModal(true);
-        toast.info(`📦 ${product.prod_name} has options`, {
-          description: "Please select your preferences",
-          duration: 2000,
-        });
-      } else {
-        // Auto-add to cart
-        addDirectToCart(product);
-        toast.success(`✅ Added: ${product.prod_name}`, {
-          duration: 1500,
-        });
-        // Clear search after adding
-        setSearchQuery("");
-      }
-    } else if (apiProducts.length === 0 && debouncedSearch.length >= 3) {
-      toast.error(`❌ No product found: ${debouncedSearch}`, {
-        duration: 2000,
-      });
-    }
-  }, [
-    apiProducts,
-    debouncedSearch,
-    isScannerEnabled,
-    scannerMode,
-    isFetching,
-    isLoading,
-  ]);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isScannerEnabled]);
 
   // ✅ Separate products by type for organized rendering
   const { individuals, individualsWithVariance, bundles, bundlesWithVariance } =
@@ -585,13 +496,8 @@ export default function FoodTransactionPage() {
     }, [apiProducts]);
 
   // ✅ Handle add to cart - check if product needs customization
-  const handleAdd = (product: CategorizedProduct) => {
-    // Check if product has any compositions with variants to customize
-    const hasVariantsToCustomize = product.compositions?.some(
-      (comp) => comp.variants && comp.variants.length > 0,
-    );
-
-    if (hasVariantsToCustomize) {
+  const handleAdd = (product: CatalogProduct) => {
+    if (hasOptions(product)) {
       // Open modal if there are actual variants to choose from
       setSelectedProduct(product);
       setShowCustomizationModal(true);
@@ -602,7 +508,7 @@ export default function FoodTransactionPage() {
   };
 
   // ✅ Add item directly to cart without customization
-  const addDirectToCart = (product: CategorizedProduct) => {
+  const addDirectToCart = (product: CatalogProduct) => {
     const price = product.basePrice;
 
     // For products with compositions (bundles/meals), automatically include default components
@@ -622,6 +528,7 @@ export default function FoodTransactionPage() {
     }
 
     addItem({
+      vatable: product.vatable,
       id: product.id,
       branchProdId: product.branch_prod_id,
       name: product.prod_name,
@@ -654,6 +561,7 @@ export default function FoodTransactionPage() {
       }
 
       addItem({
+        vatable: product.vatable,
         id: product.id,
         name: product.prod_name,
         branchProdId: product.branch_prod_id,
@@ -701,12 +609,13 @@ export default function FoodTransactionPage() {
   }
 
   // ✅ Error state
-  if (error) {
+  if (!catalog) {
     return (
       <div className="flex min-h-screen bg-gray-50 items-center justify-center">
         <div className="flex flex-col items-center gap-4 text-red-600">
           <p className="text-lg font-semibold">Failed to load menu</p>
-          <p className="text-sm">Please try again later</p>
+          <p className="text-sm">{catalogError}</p>
+          <Button onClick={() => refreshCatalog()}>Try again</Button>
         </div>
       </div>
     );
@@ -756,43 +665,13 @@ export default function FoodTransactionPage() {
                 </h3>
                 <p className="text-xs text-gray-500">
                   {isScannerEnabled
-                    ? `Active - Scanning for ${
-                        scannerMode === "product" ? "products" : "orders"
-                      }`
-                    : "Click to enable scanner input"}
+                    ? "Ready. Scan a product to add it to the order."
+                    : "Off. Turn it on to add products by scanning."}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-4">
-              {/* Scanner Mode Selection */}
-              {isScannerEnabled && (
-                <div className="flex items-center gap-2 border-r pr-4 mr-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="scannerMode"
-                      checked={scannerMode === "product"}
-                      onChange={() => setScannerMode("product")}
-                      className="w-4 h-4 text-blue-600"
-                    />
-                    <Package size={16} className="text-blue-600" />
-                    <span className="text-xs font-medium">Product</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="scannerMode"
-                      checked={scannerMode === "order"}
-                      onChange={() => setScannerMode("order")}
-                      className="w-4 h-4 text-purple-600"
-                    />
-                    <Receipt size={16} className="text-purple-600" />
-                    <span className="text-xs font-medium">Order</span>
-                  </label>
-                </div>
-              )}
-
               {/* Enable/Disable Toggle */}
               <button
                 onClick={() => setIsScannerEnabled(!isScannerEnabled)}
@@ -807,19 +686,6 @@ export default function FoodTransactionPage() {
             </div>
           </div>
 
-          {/* Scanner Status Indicator */}
-          {/* {isScannerEnabled && (
-            <div className="mt-2 pt-2 border-t border-gray-100">
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                <span className="text-xs text-gray-600">
-                  Ready to scan. Point scanner at barcode and scan.
-                  {scannerMode === "product" &&
-                    " Product will be auto-added if no customization needed."}
-                </span>
-              </div>
-            </div>
-          )} */}
         </div>
 
         {/* 🔍 Search Bar (Floating Top Right) & Category Header (Top Left) - STICKY */}
@@ -841,14 +707,14 @@ export default function FoodTransactionPage() {
                   ref={searchInputRef}
                   type="text"
                   placeholder={
-                    isScannerEnabled && scannerMode === "product"
+                    isScannerEnabled
                       ? "Scan or search items..."
                       : "Search items..."
                   }
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className={`pl-10 pr-10 py-2 w-full border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white ${
-                    isScannerEnabled && scannerMode === "product"
+                    isScannerEnabled
                       ? "border-green-400 ring-1 ring-green-200"
                       : ""
                   }`}
@@ -866,8 +732,7 @@ export default function FoodTransactionPage() {
                 )}
                 {/* Scanner indicator (only show when no search query) */}
                 {!searchQuery &&
-                  isScannerEnabled &&
-                  scannerMode === "product" && (
+                  isScannerEnabled && (
                     <ScanBarcode
                       className="absolute right-3 top-1/2 transform -translate-y-1/2 text-green-500"
                       size={18}
@@ -1114,7 +979,7 @@ export default function FoodTransactionPage() {
         )}
 
         {/* 🧃 No results */}
-        {apiProducts.length === 0 && !isLoading && !isFetching && (
+        {apiProducts.length === 0 && (
           <div className="text-center text-gray-500 py-10">
             No items found{" "}
             {selectedCategoryLabel !== "All" && (
@@ -1128,13 +993,6 @@ export default function FoodTransactionPage() {
                 matching "<strong>{debouncedSearch}</strong>"
               </>
             )}
-          </div>
-        )}
-
-        {/* Loading indicator for filtering */}
-        {isFetching && !isLoading && (
-          <div className="text-center text-gray-500 py-4">
-            <Loader2 className="animate-spin text-blue-600 mx-auto" size={24} />
           </div>
         )}
       </motion.div>

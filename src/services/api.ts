@@ -34,13 +34,14 @@ api.interceptors.response.use(
     if (
       error.response?.status === 401 &&
       !originalRequest._retry &&
+      !originalRequest.url?.includes("/user/refresh-token/") &&
       !window.location.pathname.includes("/login")
     ) {
       originalRequest._retry = true;
 
       try {
         // Try to refresh the token
-        await api.post("/api/user/refresh/");
+        await api.post("/api/user/refresh-token/");
         // Retry the original request
         return api(originalRequest);
       } catch (refreshError) {

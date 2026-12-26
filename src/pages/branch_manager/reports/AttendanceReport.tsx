@@ -1,3 +1,4 @@
+import { isoDay } from "@/function/reusables/reuseables";
 import { useState, useMemo } from "react";
 import { Search } from "@/components/ui/search";
 import { Pagination } from "@/components/ui/pagination";
@@ -86,7 +87,7 @@ const calculateTotalHours = (attendance: AttendanceRecord[]): string => {
 // Helper function to get today's date in YYYY-MM-DD format
 const getTodayDate = (): string => {
   const today = new Date();
-  return today.toISOString().split("T")[0];
+  return isoDay(today);
 };
 
 // Get break label based on b_hours

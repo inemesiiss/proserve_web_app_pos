@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Menu, ChevronLeft } from "lucide-react";
-import { useGetCategoriesQuery } from "@/store/api/Transaction";
+import { usePos } from "@/services/posSync";
 
 const DEFAULT_ITEMS = [{ id: 0, label: "All", image: "/food/food/meal.png" }];
 
@@ -14,9 +14,7 @@ export default function FoodSidebarNav({ onFilter }: FoodSidebarNavProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
 
-  const clientId = parseInt(localStorage.getItem("client") ?? "0");
-
-  const { data: categoriesData = [] } = useGetCategoriesQuery(clientId);
+  const categoriesData = usePos((s) => s.catalog?.categories);
 
   const items = useMemo(() => {
     if (categoriesData && categoriesData.length > 0) {

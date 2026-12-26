@@ -1,8 +1,11 @@
 import { Card, CardContent } from "@/components/ui/card";
+import { formatCurrency } from "@/function/reusables/reuseables";
 
 interface MetricsData {
   num_of_sales: number;
+  /** All sales, whatever the name says */
   cash_sales: number;
+  payment_channels?: Record<"cash" | "gcash" | "maya", number>;
   total_discount: number;
   average_transaction_value: number;
 }
@@ -37,10 +40,11 @@ export default function MetricsCards({
     );
   }
 
+  const paid = metrics.payment_channels;
   const cards = [
     {
-      label: "Cash Sales",
-      value: `₱${(metrics.cash_sales / 1000).toFixed(1)}k`,
+      label: paid ? "Cash Sales" : "Total Sales",
+      value: formatCurrency(Number(paid ? paid.cash : metrics.cash_sales)),
       color: "text-gray-900",
     },
     {
@@ -50,17 +54,19 @@ export default function MetricsCards({
     },
     {
       label: "Cashless Sales",
-      value: "₱0.00",
+      value: paid
+        ? formatCurrency(Number(paid.gcash) + Number(paid.maya))
+        : "-",
       color: "text-gray-900",
     },
     {
       label: "Average Transaction Value",
-      value: `₱${metrics.average_transaction_value.toFixed(2)}`,
+      value: formatCurrency(Number(metrics.average_transaction_value)),
       color: "text-gray-900",
     },
     {
       label: "Total Discount",
-      value: `₱${(metrics.total_discount / 1000).toFixed(1)}k`,
+      value: formatCurrency(Number(metrics.total_discount)),
       color: "text-gray-900",
     },
   ];

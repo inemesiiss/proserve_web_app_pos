@@ -8,8 +8,6 @@ import { ThemeProvider } from "./context/ThemeProvider";
 // Route Modules
 // import { getKioskRoutes } from "./routes/KioskRoutes";
 import { getFoodRoutes } from "./routes/FoodRoutes";
-import { getAdminRoutes } from "./routes/AdminRoutes";
-import { getDirectorRoutes } from "./routes/DirectorRoutes";
 import { getBMRoutes } from "./routes/BMRoutes";
 // import LoginPage from "./pages/authentication/Login";
 import WebLoginPage from "./pages/authentication/WebLogin";
@@ -51,8 +49,8 @@ export default function App() {
               ) : (
                 <>
                   {getFoodRoutes({})}
-                  {getAdminRoutes({})}
-                  {getDirectorRoutes({})}
+                  {/* The admin, director and kitchen pages only have sample
+                      data. Add their routes again once they use the API. */}
                   {getBMRoutes({})}
 
                   <Route

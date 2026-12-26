@@ -26,7 +26,9 @@ export interface PurchaseTransaction {
   is_collected: boolean;
   client: number;
   terminal: number | null;
-  cashier: string | null;
+  cashier: number | null;
+  cashier_name?: string | null;
+  branch_name?: string | null;
   voided_by: string | null;
   refunded_by: string | null;
   branch: number;
@@ -54,6 +56,8 @@ export interface GetTransactionsParams {
   start_date?: string;
   end_date?: string;
   cashier?: number;
+  /** Only sales with a refund */
+  refunded?: boolean;
 }
 
 /**
@@ -94,6 +98,7 @@ export interface PurchaseItem {
   is_refunded?: boolean;
   refunded_at?: string | undefined;
   refund_reason?: string | null;
+  refunded_by_name?: string | null;
 }
 
 export interface PurchaseItemsResponse {
@@ -160,6 +165,11 @@ export interface SalesReportItem {
   total_cashless: string;
   total_discount: string;
   total_expense: string;
+  /** What changed after the shift was closed. Not in the totals. */
+  late_sales?: string;
+  refunds_after_close?: string;
+  /** Cash this drawer gave back for sales of earlier shifts */
+  cash_refunds?: string;
   short_over: string;
   net_sales: string;
   is_collected: boolean;
@@ -213,7 +223,9 @@ export interface SalesReportPurchase {
   sales_report: number;
   client: number;
   terminal: number | null;
-  cashier: string | null;
+  cashier: number | null;
+  cashier_name?: string | null;
+  branch_name?: string | null;
   voided_by: string | null;
   refunded_by: string | null;
   branch: number;

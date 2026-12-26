@@ -1,11 +1,17 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import Badge from "@/components/ui/badge";
 import ConfirmationYesNo from "@/components/reusables/ConfirmationYesNo";
+import ManagerPasscodeModal from "@/components/food/modals/security/ManagerPasscodeModal";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { useRefundPurchaseMutation } from "@/store/api/Reports";
+import {
+  useGetRefundDrawersQuery,
+  useRefundPurchaseMutation,
+} from "@/store/api/Reports";
+import { getCashierSession } from "@/utils/cashierSession";
 import { formatMoney } from "@/lib/utils";
 
 interface Variant {
@@ -35,6 +41,10 @@ interface Transaction {
     vat_amount: number;
     cash_received: number;
     digital_cash_received: number;
+    payment_method?: string;
+    payment_reference?: string;
+    order_discount?: string;
+    order_discount_by_name?: string | null;
     id: number | string; // Purchase ID
   } | null;
 }
@@ -55,6 +65,7 @@ interface TransactionItem {
   is_refunded?: boolean;
   refunded_at?: string;
   refund_reason?: string;
+  refunded_by_name?: string;
   variants?: Variant[] | { name: string; price: number }[];
 }
 
@@ -77,12 +88,37 @@ export default function TransactionDetailsModal({
 }: TransactionDetailsModalProps) {
   const [selectedItems, setSelectedItems] = useState<number[]>([]);
   const [showRefundConfirm, setShowRefundConfirm] = useState(false);
+  const [reason, setReason] = useState("");
+  const [showPin, setShowPin] = useState(false);
+  // Terminals are signed in as the branch manager, so that login alone does
+  // not show who gives the money back
+  const needsPin = localStorage.getItem("role") === "2";
   const [refundPurchase, { isLoading: isRefunding }] =
     useRefundPurchaseMutation();
+  // Cash for a sale of a closed shift leaves a drawer that never received it
+  const { data: refundFrom, isError: noDrawers } = useGetRefundDrawersQuery(
+    Number(transaction?.id),
+    { skip: !isOpen || !transaction, refetchOnMountOrArgChange: true },
+  );
+  const [chosenDrawer, setChosenDrawer] = useState("");
+  const drawers = refundFrom?.drawers ?? [];
+  const cashierHere = getCashierSession()?.cashierId;
+  const usualDrawer =
+    drawers.find((d) => d.cashier === cashierHere) ??
+    (drawers.length === 1 ? drawers[0] : undefined);
+  const drawer =
+    chosenDrawer ||
+    (usualDrawer ? String(usualDrawer.id) : drawers.length ? "" : "none");
+  const drawerMissing = !refundFrom || (refundFrom.needed && !drawer);
 
   // Use provided items or fallback to empty array
   const transactionItems = items;
-  console.log("Transaction Items:", transaction);
+  // What can still be refunded
+  const refundable = transactionItems.filter(
+    (item) => !item.is_voided && !item.is_refunded,
+  );
+  const allSelected =
+    refundable.length > 0 && selectedItems.length === refundable.length;
   if (!transaction) return null;
 
   const handleSelectItem = (itemId: number) => {
@@ -94,10 +130,10 @@ export default function TransactionDetailsModal({
   };
 
   const handleSelectAll = () => {
-    if (selectedItems.length === transactionItems.length) {
+    if (allSelected) {
       setSelectedItems([]);
     } else {
-      setSelectedItems(transactionItems.map((item) => item.id));
+      setSelectedItems(refundable.map((item) => item.id));
     }
   };
 
@@ -105,32 +141,27 @@ export default function TransactionDetailsModal({
     setShowRefundConfirm(true);
   };
 
-  const handleConfirmRefund = async () => {
+  const handleConfirmRefund = async (managerId?: number, passCode?: string) => {
     if (!transaction) return;
+    if (needsPin && !passCode) {
+      setShowRefundConfirm(false);
+      setShowPin(true);
+      return;
+    }
 
     try {
-      // Determine if refunding all items or specific items
-      const isRefundingAll =
-        selectedItems.length === transactionItems.length &&
-        transactionItems.length > 0;
+      const { amount } = await refundPurchase({
+        // Always the items that were shown, never more
+        purchase_items: selectedItems,
+        reason: reason.trim(),
+        managerId,
+        passCode,
+        ...(refundFrom?.needed
+          ? { drawer: drawer === "none" ? null : Number(drawer) }
+          : {}),
+      }).unwrap();
 
-      const refundPayload: Record<string, any> = {};
-
-      if (isRefundingAll) {
-        // Refund entire purchase
-        refundPayload.purchase = transaction.id || transaction.or;
-      } else {
-        // Refund specific items
-        refundPayload.purchase_items = selectedItems;
-      }
-
-      await refundPurchase(refundPayload).unwrap();
-
-      const message = isRefundingAll
-        ? "Purchase refunded successfully"
-        : `${selectedItems.length} item(s) refunded successfully`;
-
-      toast.success(message);
+      toast.success(`Refund recorded: ${formatMoney(Number(amount))}`);
 
       // Call the success callback if provided
       if (onRefundSuccess) {
@@ -139,14 +170,16 @@ export default function TransactionDetailsModal({
 
       setShowRefundConfirm(false);
       setSelectedItems([]);
+      setReason("");
+      setChosenDrawer("");
       onClose();
     } catch (error) {
       console.error("Refund error:", error);
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : "An error occurred while processing the refund";
-      toast.error(errorMessage);
+      const message = (error as { data?: { message?: string } })?.data?.message;
+      toast.error(
+        message ||
+          "The refund was not confirmed. Open the sale again to see if it was recorded.",
+      );
     }
   };
 
@@ -160,16 +193,12 @@ export default function TransactionDetailsModal({
   // Calculate selected items total for refund
   const selectedTotal = transactionItems
     .filter((item) => selectedItems.includes(item.id))
-    .reduce((sum, item) => {
-      const unitPrice = parseFloat(item.curr_price || "0") || item.price;
-      const qty = parseFloat(String(item.qty)) || 1;
-      const discount = parseFloat(item.total_discount || "0");
-      return sum + unitPrice * qty - discount;
-    }, 0);
+    .reduce((sum, item) => sum + Number(item.grand_total ?? item.total), 0);
 
   // Helper to close and clear selection
   const handleCloseAndClear = () => {
     setSelectedItems([]);
+    setChosenDrawer("");
     onClose();
   };
 
@@ -239,11 +268,24 @@ export default function TransactionDetailsModal({
                   </div>
                   <div>
                     <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold">
-                      Cash Received
+                      {transaction.payment_method === "gcash"
+                        ? "GCash Received"
+                        : transaction.payment_method === "maya"
+                          ? "Maya Received"
+                          : "Cash Received"}
                     </p>
                     <p className="font-semibold">
-                      {formatMoney(transaction.cash_received || 0)}
+                      {formatMoney(
+                        transaction.digital_cash_received > 0
+                          ? transaction.digital_cash_received
+                          : transaction.cash_received || 0,
+                      )}
                     </p>
+                    {transaction.payment_reference && (
+                      <p className="text-xs break-all">
+                        Ref {transaction.payment_reference}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -302,12 +344,9 @@ export default function TransactionDetailsModal({
                       size="sm"
                       onClick={handleSelectAll}
                       className="text-xs h-8 px-3"
-                      disabled={transactionItems.length === 0}
+                      disabled={refundable.length === 0}
                     >
-                      {selectedItems.length === transactionItems.length &&
-                      transactionItems.length > 0
-                        ? "Deselect All"
-                        : "Select All"}
+                      {allSelected ? "Deselect All" : "Select All"}
                     </Button>
                   </div>
 
@@ -345,8 +384,10 @@ export default function TransactionDetailsModal({
                         item.total_discount || "0",
                       );
 
-                      // Grand total = (price * qty) - discount
-                      const grandTotal = itemTotal - totalDiscount;
+                      // What was paid: SC/PWD items also lost the VAT
+                      const grandTotal = Number(
+                        item.grand_total ?? itemTotal - totalDiscount,
+                      );
 
                       const isVoided = item.is_voided;
                       const isRefunded = item.is_refunded;
@@ -358,8 +399,8 @@ export default function TransactionDetailsModal({
                         "product" in (item.variants[0] as Variant);
 
                       return (
+                        <Fragment key={item.id}>
                         <div
-                          key={item.id}
                           className={`grid grid-cols-14 gap-1 px-3 py-2 border-b border-gray-100 dark:border-gray-700 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 ${
                             selectedItems.includes(item.id)
                               ? "bg-blue-50 dark:bg-blue-900/20"
@@ -464,6 +505,24 @@ export default function TransactionDetailsModal({
                             {formatMoney(grandTotal)}
                           </div>
                         </div>
+                        {isRefunded && (
+                          <p className="px-3 py-1 border-b text-xs text-orange-700 dark:text-orange-300">
+                            {[
+                              `${item.name} refunded`,
+                              item.refunded_by_name &&
+                                `by ${item.refunded_by_name}`,
+                              item.refunded_at &&
+                                new Date(item.refunded_at).toLocaleString(
+                                  "en-PH",
+                                ),
+                              item.refund_reason &&
+                                `Reason: ${item.refund_reason}`,
+                            ]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </p>
+                        )}
+                        </Fragment>
                       );
                     })}
                   </div>
@@ -483,6 +542,18 @@ export default function TransactionDetailsModal({
                       -{formatMoney(transaction.total_items_discount || 0)}
                     </span>
                   </div>
+                  {Number(transaction.order_discount) > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">
+                        Order Discount
+                        {transaction.order_discount_by_name &&
+                          `, approved by ${transaction.order_discount_by_name}`}
+                      </span>
+                      <span className="font-medium text-green-600">
+                        -{formatMoney(Number(transaction.order_discount))}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-gray-500">Tax</span>
                     <span className="font-medium">
@@ -496,14 +567,50 @@ export default function TransactionDetailsModal({
                 </div>
 
                 {selectedItems.length > 0 && (
-                  <div className="bg-red-50 dark:bg-red-900/20 rounded-lg p-2 flex justify-between items-center">
-                    <span className="text-sm font-medium text-red-700 dark:text-red-400">
+                  <div className="bg-red-50 dark:bg-red-900/20 rounded-lg p-2 flex justify-between items-center gap-4">
+                    <span className="text-sm font-medium text-red-700 dark:text-red-400 whitespace-nowrap">
                       Refund Amount ({selectedItems.length} items)
                     </span>
+                    <Input
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      maxLength={500}
+                      placeholder="Reason for the refund (optional)"
+                      aria-label="Reason for the refund"
+                      className="bg-white dark:bg-gray-900"
+                    />
                     <span className="font-bold text-red-600">
                       {formatMoney(selectedTotal)}
                     </span>
                   </div>
+                )}
+
+                {selectedItems.length > 0 && refundFrom?.needed && (
+                  <label className="flex items-center gap-3 text-sm">
+                    <span className="font-medium">
+                      The shift of this sale is closed. Cash comes from
+                    </span>
+                    <select
+                      value={drawer}
+                      onChange={(e) => setChosenDrawer(e.target.value)}
+                      aria-label="Drawer the cash comes from"
+                      className="border rounded-md px-3 py-2 bg-white dark:bg-gray-900"
+                    >
+                      {!drawer && <option value="">Choose a drawer</option>}
+                      {drawers.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          Drawer of {d.cashier_name}
+                        </option>
+                      ))}
+                      <option value="none">Not from a drawer</option>
+                    </select>
+                  </label>
+                )}
+                {selectedItems.length > 0 && noDrawers && (
+                  <p className="text-sm text-red-600">
+                    The open drawers could not be loaded. Close this window and
+                    open the sale again.
+                  </p>
                 )}
 
                 {/* Action Buttons */}
@@ -518,7 +625,9 @@ export default function TransactionDetailsModal({
                   <Button
                     size="sm"
                     onClick={handleRefund}
-                    disabled={selectedItems.length === 0 || isRefunding}
+                    disabled={
+                      selectedItems.length === 0 || isRefunding || drawerMissing
+                    }
                     className="bg-red-600 hover:bg-red-700 disabled:bg-gray-400"
                   >
                     {isRefunding
@@ -539,11 +648,10 @@ export default function TransactionDetailsModal({
           setShowRefundConfirm(false);
           setSelectedItems([]);
         }}
-        onConfirm={handleConfirmRefund}
+        onConfirm={() => handleConfirmRefund()}
         title="Confirm Refund"
         message={`Are you sure you want to refund ${
-          selectedItems.length === transactionItems.length &&
-          transactionItems.length > 0
+          allSelected && refundable.length === transactionItems.length
             ? "the entire purchase"
             : `${selectedItems.length} item(s)`
         } with a total amount of ₱${selectedTotal.toFixed(
@@ -552,6 +660,15 @@ export default function TransactionDetailsModal({
         confirmText={isRefunding ? "Processing..." : "Confirm Refund"}
         cancelText="Cancel"
         isLoading={isRefunding}
+      />
+
+      <ManagerPasscodeModal
+        isOpen={showPin}
+        onClose={() => setShowPin(false)}
+        onSuccess={(manager, pin) => handleConfirmRefund(manager.userId, pin)}
+        textMessage={`Manager PIN to refund ${formatMoney(selectedTotal)}`}
+        branchId={Number(localStorage.getItem("branch"))}
+        startSession={false}
       />
     </>
   );

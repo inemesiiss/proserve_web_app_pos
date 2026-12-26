@@ -17,6 +17,7 @@ import {
 import { useCreateTimeRecordMutation } from "@/store/api/Transaction";
 import { toast } from "sonner";
 import EndOfDayModal from "./EndOfDayModal";
+import SyncStatus from "./SyncStatus";
 
 interface HeaderProps {
   headerText: string;
@@ -197,6 +198,7 @@ export default function Header({
         </div>
 
         <div className="flex items-center gap-4">
+          <SyncStatus />
           {/* Cashier name display - clickable for logout */}
           {cashierName && (
             <div className="relative">

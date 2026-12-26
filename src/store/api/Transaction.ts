@@ -8,6 +8,79 @@ import type {
   ProductCategory,
   CategoryApiResponse,
 } from "@/types/transaction";
+import type { BranchDiscount } from "./Discounts";
+
+/** What get_catalog returns for a branch */
+export interface PosCatalog {
+  products: (ProductWrapper & {
+    barcode: string | null;
+    category: number | null;
+    vatable?: boolean;
+  })[];
+  categories: ProductCategory[];
+  discounts: BranchDiscount[];
+}
+
+export interface CatalogResponse {
+  success: boolean;
+  changed: boolean;
+  version: string;
+  data: PosCatalog | null;
+}
+
+export type PaymentMethod = "cash" | "gcash" | "maya";
+
+export interface SalePayload {
+  /** Unique per sale: the server records the same id only once */
+  clientRef?: string;
+  /** Invoice number printed when the sale was made offline */
+  clientInvoice?: string;
+  soldAt?: string;
+  branchId?: number;
+  purchase: {
+    cashierId: number;
+    grandTotal: number;
+    subTotal: number;
+    cashReceived: number;
+    paymentMethod?: PaymentMethod;
+    paymentReference?: string;
+    totalDiscount: number;
+    status: string;
+    terminalId?: number;
+    orderDiscCategory?: "voucher" | "sc-pwd" | "manual";
+    manualTypeDiscc?: "fixed" | "percentage";
+    manualDiscVal?: number;
+    manualTotalDiscVal?: number;
+    manualDiscNote?: string;
+    manualDiscBy?: number;
+    /** SC/PWD card for the whole order: no VAT, then this % off each item */
+    cardPercent?: number;
+  };
+  items: Array<{
+    productId: number;
+    branchProdId: number;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+    productName: string;
+    /** What the receipt says, so the server records the same */
+    vatable?: boolean;
+    customization?: any;
+    // Void tracking
+    is_voided?: boolean;
+    voided_at?: string;
+    voided_reason?: string;
+    // Discount tracking
+    discount?: number;
+    discounted_at?: string;
+    discount_type?: "pwd" | "sc" | "manual" | "percentage";
+    discount_note?: string;
+    discount_id?: number;
+  }>;
+}
+
+/** A sale must not hang on a bad connection: it is stored locally instead */
+const SALE_TIMEOUT_MS = 10_000;
 
 /**
  * Categorizes a product based on p_type and compositions
@@ -103,6 +176,52 @@ export const transactionApi = createApi({
     }),
 
     /**
+     * Query: Everything the POS sells, in one call
+     * GET /api/transactions/cashier/get_catalog?bid=1&version=abc
+     * Answers only { changed: false } when the version is still the newest
+     */
+    getCatalog: builder.query<
+      CatalogResponse,
+      { branchId: number; version?: string }
+    >({
+      query: ({ branchId, version }) => ({
+        url: `/transactions/cashier/get_catalog/?bid=${branchId}&version=${version ?? ""}`,
+        method: "GET",
+        timeout: 20_000,
+      }),
+      keepUnusedDataFor: 0,
+    }),
+
+    /**
+     * Mutation: Send a sale that was made offline
+     * POST /api/transactions/cashier/sync_offline_transaction
+     */
+    /** The invoice series of this terminal: prefix and last used number */
+    registerDevice: builder.mutation<
+      { prefix: string; last: number },
+      { branchId: number; deviceId: string }
+    >({
+      query: (body) => ({
+        url: `/transactions/cashier/register_device/`,
+        method: "POST",
+        body,
+        timeout: SALE_TIMEOUT_MS,
+      }),
+    }),
+
+    syncOfflineTransaction: builder.mutation<
+      { success: boolean; invoiceNum: string },
+      SalePayload
+    >({
+      query: (payload) => ({
+        url: `/transactions/cashier/sync_offline_transaction/`,
+        method: "POST",
+        body: payload,
+        timeout: 30_000,
+      }),
+    }),
+
+    /**
      * Query: Get product categories for sidebar
      * GET /api/transactions/cashier/get_category_products?cid=1
      * Returns all active categories for a client/branch
@@ -134,39 +253,13 @@ export const transactionApi = createApi({
         transactionId?: number;
         message?: string;
       },
-      {
-        purchase: {
-          cashierId: number;
-          grandTotal: number;
-          subTotal: number;
-          cashReceived: number;
-          totalDiscount: number;
-          status: string;
-        };
-        items: Array<{
-          productId: number;
-          branchProdId: number;
-          quantity: number;
-          unitPrice: number;
-          totalPrice: number;
-          productName: string;
-          customization?: any;
-          // Void tracking
-          is_voided?: boolean;
-          voided_at?: string;
-          voided_reason?: string;
-          // Discount tracking
-          discount?: number;
-          discounted_at?: string;
-          discount_type?: "pwd" | "sc" | "manual" | "percentage";
-          discount_note?: string;
-        }>;
-      }
+      SalePayload
     >({
       query: (payload) => ({
         url: `/transactions/cashier/create_cashier_transaction/`,
         method: "POST",
         body: payload,
+        timeout: SALE_TIMEOUT_MS,
       }),
       invalidatesTags: ["products"],
     }),
@@ -277,6 +370,8 @@ export interface EodDetailsResponse {
     total_cashless_received: number;
     num_transactions: number;
     expected_cash: number;
+    /** Cash given back for sales of earlier shifts */
+    cash_refunds?: number;
     product_breakdown: EodProductBreakdown[];
   };
   message?: string;
@@ -301,9 +396,12 @@ export interface ConfirmEodResponse {
     total_sales: number;
     total_cash: number;
     total_cashless: number;
+    total_gcash: number;
+    total_maya: number;
     total_discount: number;
     net_sales: number;
     init_cash_fund: number;
+    cash_refunds?: number;
     purchases: EodPurchase[];
   };
   message?: string;

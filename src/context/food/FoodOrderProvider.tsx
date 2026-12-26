@@ -3,6 +3,12 @@ import type { Product, Meal } from "@/data/food/products";
 import { createContext, useContext, useState, useMemo } from "react";
 import type { ReactNode } from "react";
 import type { BranchDiscount } from "@/store/api/Discounts";
+import {
+  calcOrder,
+  itemDiscount,
+  round2,
+  type OrderTotals,
+} from "./orderTotals";
 
 export interface OrderItem {
   id: number;
@@ -16,6 +22,7 @@ export interface OrderItem {
   variation?: string;
   instanceKey?: string; // Unique key for each cart instance
   branchProdId: number;
+  vatable?: boolean; // false for a product without VAT
 
   // --- New fields ---
   isVoid?: boolean;
@@ -74,7 +81,9 @@ interface FoodOrderContextType {
   getProduct: (id: number) => Product | undefined;
 
   // --- Totals ---
+  totals: OrderTotals;
   subTotal: number;
+  /** Item and order discounts together */
   totalDiscount: number;
   orderTotalDiscount: number;
   grandTotal: number;
@@ -89,6 +98,8 @@ interface FoodOrderContextType {
     discountCardNum?: string;
     discountCardExp?: string;
     discountNote?: string;
+    /** Account id of the manager whose PIN approved it */
+    approvedBy: number;
   }) => void;
   removeOrderTotalDiscount: () => void;
   orderTotalDiscountInfo: {
@@ -100,6 +111,8 @@ interface FoodOrderContextType {
     discountCardNum?: string;
     discountCardExp?: string;
     discountNote?: string;
+    /** Account id of the manager whose PIN approved it */
+    approvedBy: number;
   } | null;
 
   // --- Update helpers ---
@@ -175,6 +188,8 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
     discountCardNum?: string;
     discountCardExp?: string;
     discountNote?: string;
+    /** Account id of the manager whose PIN approved it */
+    approvedBy: number;
   } | null>(null);
 
   // --- Core Add Function ---
@@ -257,12 +272,21 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
     setGroup(
       group.map((i) => {
         // If instanceKey provided, use it for precise tracking; otherwise use id (backward compatibility)
-        if (instanceKey && i.instanceKey === instanceKey) {
-          return { ...i, qty: Math.max(1, qty) };
-        } else if (!instanceKey && i.id === id) {
-          return { ...i, qty: Math.max(1, qty) };
-        }
-        return i;
+        const isMatch = instanceKey
+          ? i.instanceKey === instanceKey
+          : i.id === id;
+        if (!isMatch) return i;
+        const next = { ...i, qty: Math.max(1, qty) };
+        if (!next.discount_type) return next;
+        // The discount follows the new quantity. A fixed amount stays.
+        const value =
+          next.discount_type === "manual"
+            ? next.itemTotalDiscount
+            : next.percentDiscount;
+        return {
+          ...next,
+          ...itemDiscount(next, next.discount_type, value ?? 0),
+        };
       })
     );
   };
@@ -288,47 +312,13 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
           : i.id === id;
         if (!isMatch) return i;
 
-        const basePrice = i.price * i.qty;
-        let discountAmount = 0;
-        let percentDiscount = 0;
-        let vatRemovedAmount = 0; // VAT that was removed (for SC/PWD)
-        let vatExemptSalesAmount = 0; // Amount that becomes VAT-exempt (for SC/PWD)
-
-        if (discountType === "pwd" || discountType === "sc") {
-          // For PWD/SC (VAT-exempt discounts):
-          // Step 1: Remove VAT from price (VAT is 12%)
-          const vatAmount = basePrice * (12 / 112); // VAT from inclusive price
-          const preTaxPrice = basePrice - vatAmount; // VAT-exclusive amount
-
-          // Step 2: Apply percentage discount to pre-VAT amount
-          const discountPercent = value || 20; // Default to 20% if not specified
-          discountAmount = preTaxPrice * (discountPercent / 100); // Discount on pre-tax amount
-          percentDiscount = discountPercent;
-
-          // Step 3: Calculate the vat-exempt amounts
-          vatRemovedAmount = vatAmount; // The removed VAT
-          vatExemptSalesAmount = preTaxPrice - discountAmount; // What remains after discount (vat-exempt)
-        } else if (discountType === "percentage" && value) {
-          // Manual percentage discount (vatable)
-          percentDiscount = value;
-          discountAmount = (basePrice * value) / 100;
-        } else if (discountType === "manual" && value) {
-          // Manual fixed amount discount (vatable)
-          discountAmount = value;
-          percentDiscount = (value / basePrice) * 100;
-        }
-
         return {
           ...i,
           isDiscount: true,
           discount_type: discountType,
-          percentDiscount: percentDiscount,
-          itemTotalDiscount: discountAmount,
+          ...itemDiscount(i, discountType, value ?? 0),
           discount_note: note,
           discountId: discountId,
-          // SC/PWD specific fields for transaction reporting
-          vatRemovedAmount: vatRemovedAmount,
-          vatExemptSalesAmount: vatExemptSalesAmount,
         };
       })
     );
@@ -344,6 +334,8 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
     discountCardNum?: string;
     discountCardExp?: string;
     discountNote?: string;
+    /** Account id of the manager whose PIN approved it */
+    approvedBy: number;
   }) => {
     setOrderTotalDiscountInfo(discountData);
   };
@@ -539,39 +531,10 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
   };
 
   // --- Totals calculation ---
-  const { subTotal, totalDiscount, orderTotalDiscount, grandTotal } =
-    useMemo(() => {
-      const allItems = [...meals, ...products];
-
-      const validItems = allItems.filter((i) => !i.isVoid);
-
-      const subTotal = validItems.reduce((sum, i) => sum + i.price * i.qty, 0);
-
-      const totalDiscount = validItems.reduce(
-        (sum, i) => sum + (i.itemTotalDiscount ?? 0),
-        0
-      );
-
-      // Calculate order total discount on the subtotal after item discounts
-      const afterItemDiscounts = subTotal - totalDiscount;
-      let orderTotalDiscount = 0;
-
-      if (orderTotalDiscountInfo && afterItemDiscounts > 0) {
-        if (orderTotalDiscountInfo.type === "percentage") {
-          orderTotalDiscount =
-            (afterItemDiscounts * orderTotalDiscountInfo.value) / 100;
-        } else {
-          orderTotalDiscount = Math.min(
-            orderTotalDiscountInfo.value,
-            afterItemDiscounts
-          );
-        }
-      }
-
-      const grandTotal = afterItemDiscounts - orderTotalDiscount;
-
-      return { subTotal, totalDiscount, orderTotalDiscount, grandTotal };
-    }, [meals, products, orderTotalDiscountInfo]);
+  const totals = useMemo(
+    () => calcOrder([...meals, ...products], orderTotalDiscountInfo),
+    [meals, products, orderTotalDiscountInfo],
+  );
 
   return (
     <FoodOrderContext.Provider
@@ -592,10 +555,13 @@ export const FoodOrderProvider = ({ children }: { children: ReactNode }) => {
         upgradeDrink,
         upgradeFries,
         getAvailableUpgrades,
-        subTotal,
-        totalDiscount,
-        orderTotalDiscount,
-        grandTotal,
+        totals,
+        subTotal: totals.subTotal,
+        totalDiscount: round2(
+          totals.itemDiscountTotal + totals.orderTotalDiscount,
+        ),
+        orderTotalDiscount: totals.orderTotalDiscount,
+        grandTotal: totals.grandTotal,
         availableDiscounts,
         setAvailableDiscounts,
       }}

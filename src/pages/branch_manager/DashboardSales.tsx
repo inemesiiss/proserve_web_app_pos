@@ -5,6 +5,7 @@ import {
   useGetWeeklySalesQuery,
 } from "@/store/api/Reports";
 import { toast } from "sonner";
+import { isoDay } from "@/function/reusables/reuseables";
 import {
   DashboardFilterBar,
   MetricsCards,
@@ -23,8 +24,7 @@ function getCurrentMonthRange() {
   const now = new Date();
   const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  const format = (d: Date) => d.toISOString().split("T")[0];
-  return { start: format(firstDay), end: format(lastDay) };
+  return { start: isoDay(firstDay), end: isoDay(lastDay) };
 }
 
 // Get the ISO week number for a given date
@@ -64,8 +64,8 @@ function generateWeeksForYear(year: number) {
     weeks.push({
       label: `Week ${weekNum} (${formatDate(start)} - ${formatDate(end)})`,
       value: weekNum,
-      start: start.toISOString().split("T")[0],
-      end: end.toISOString().split("T")[0],
+      start: isoDay(start),
+      end: isoDay(end),
     });
 
     weekNum++;
@@ -75,7 +75,12 @@ function generateWeeksForYear(year: number) {
   return weeks;
 }
 
-function DashboardSales() {
+interface DashboardSalesProps {
+  /** Branch to show. Without it: the branch of this terminal. */
+  branchId?: number;
+}
+
+function DashboardSales({ branchId }: DashboardSalesProps) {
   const currentYear = new Date().getFullYear();
   const currentWeek = getWeekNumber(new Date());
   const monthRange = useMemo(() => getCurrentMonthRange(), []);
@@ -102,7 +107,7 @@ function DashboardSales() {
     const today = new Date();
 
     if (preset === "today") {
-      const dateStr = today.toISOString().split("T")[0];
+      const dateStr = isoDay(today);
       setFromDate(dateStr);
       setToDate(dateStr);
     } else if (preset === "this-week") {
@@ -110,13 +115,13 @@ function DashboardSales() {
       first.setDate(today.getDate() - today.getDay());
       const last = new Date(first);
       last.setDate(last.getDate() + 6);
-      setFromDate(first.toISOString().split("T")[0]);
-      setToDate(last.toISOString().split("T")[0]);
+      setFromDate(isoDay(first));
+      setToDate(isoDay(last));
     } else if (preset === "this-month") {
       const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
       const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      setFromDate(firstDay.toISOString().split("T")[0]);
-      setToDate(lastDay.toISOString().split("T")[0]);
+      setFromDate(isoDay(firstDay));
+      setToDate(isoDay(lastDay));
     }
   };
 
@@ -146,9 +151,9 @@ function DashboardSales() {
 
   // Get branch ID from localStorage on mount
   useEffect(() => {
-    const storedBranch = localStorage.getItem("branch");
-    if (storedBranch) setBranch(storedBranch);
-  }, []);
+    const wanted = branchId ?? localStorage.getItem("branch");
+    if (wanted) setBranch(String(wanted));
+  }, [branchId]);
 
   // Fetch dashboard data
   const {
@@ -226,9 +231,8 @@ function DashboardSales() {
       ws.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          const storedBranch = localStorage.getItem("branch");
 
-          if (storedBranch && payload.branch_id === parseInt(storedBranch)) {
+          if (payload.branch_id === parseInt(branch)) {
             console.log("Dashboard update received:", payload);
             refetchAll();
 
@@ -352,7 +356,10 @@ function DashboardSales() {
               weeksOfYear={weeksOfYear}
               isLoading={weeklyLoading}
             />
-            <PaymentChannelsChart isLoading={dashboardLoading} />
+            <PaymentChannelsChart
+              channels={dashboardData?.data?.payment_channels}
+              isLoading={dashboardLoading}
+            />
           </div>
 
           {/* Average Hourly Sales */}

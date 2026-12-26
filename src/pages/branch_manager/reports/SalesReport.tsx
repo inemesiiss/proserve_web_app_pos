@@ -17,6 +17,7 @@ import {
 import type { SalesReportItem } from "@/types/reports";
 import { SalesReportDetailsModal } from "./SalesReportDetailsModal";
 import { Loader2 } from "lucide-react";
+import { isoDay } from "@/function/reusables/reuseables";
 
 // Helper function to get branch ID from storage
 const getBranchIdFromStorage = (): number => {
@@ -30,8 +31,7 @@ const getBranchIdFromStorage = (): number => {
 
 // Helper function to get today's date in YYYY-MM-DD format
 const getTodayDate = (): string => {
-  const today = new Date();
-  return today.toISOString().split("T")[0];
+  return isoDay();
 };
 
 // Helper function to format currency
@@ -62,9 +62,11 @@ const columns = [
   { key: "cashier_name", label: "Cashier" },
   { key: "total_sales", label: "Total Sales" },
   { key: "total_cash", label: "Cash" },
+  { key: "cash_refunds", label: "Refunds paid" },
   { key: "total_cashless", label: "Cashless" },
   { key: "total_discount", label: "Discount" },
   { key: "net_sales", label: "Net Sales" },
+  { key: "after_close", label: "After closing" },
   { key: "is_collected", label: "Collected" },
 ];
 
@@ -132,14 +134,26 @@ function BMSalesReport() {
       created_at: formatDateTime(item.created_at),
       total_sales: formatCurrency(item.total_sales),
       total_cash: formatCurrency(item.total_cash),
+      cash_refunds: Number(item.cash_refunds)
+        ? `-${formatCurrency(item.cash_refunds!)}`
+        : "-",
       total_cashless: formatCurrency(item.total_cashless),
       total_discount: formatCurrency(item.total_discount),
       net_sales: formatCurrency(item.net_sales),
+      after_close:
+        [
+          Number(item.refunds_after_close) > 0 &&
+            `Refunds -${formatCurrency(item.refunds_after_close!)}`,
+          Number(item.late_sales) > 0 &&
+            `Late sales +${formatCurrency(item.late_sales!)}`,
+        ]
+          .filter(Boolean)
+          .join(", ") || "-",
       is_collected: item.is_collected ? "Yes" : "No",
     }));
-  }, [salesData]);
+  }, [filteredByDate]);
 
-  const totalItems = filteredByDate.length;
+  const totalItems = salesData?.count ?? 0;
   const totalPages = Math.ceil(totalItems / pageSize);
 
   const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {

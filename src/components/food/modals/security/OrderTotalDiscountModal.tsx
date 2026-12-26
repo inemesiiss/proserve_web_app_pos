@@ -12,7 +12,11 @@ import {
   User,
   Calendar,
 } from "lucide-react";
-import SecurityPasscodeModal from "./SecurityPasscodeModal";
+import ManagerPasscodeModal from "./ManagerPasscodeModal";
+import type { VerifiedUser } from "@/store/api/User";
+import { formatCurrency } from "@/function/reusables/reuseables";
+import { useFoodOrder } from "@/context/food/FoodOrderProvider";
+import { calcOrder, CARD_PERCENT } from "@/context/food/orderTotals";
 
 interface OrderTotalDiscountModalProps {
   isOpen: boolean;
@@ -26,6 +30,7 @@ interface OrderTotalDiscountModalProps {
     discountCardNum?: string;
     discountCardExp?: string;
     discountNote?: string;
+    approvedBy: number;
   }) => void;
   currentTotal: number;
 }
@@ -51,6 +56,15 @@ export default function OrderTotalDiscountModal({
   const [error, setError] = useState("");
   const [showPasscodeModal, setShowPasscodeModal] = useState(false);
 
+  const { meals, products } = useFoodOrder();
+  // An SC/PWD card has one fixed discount, there is nothing to type in
+  const isCard = discountCategory === "sc-pwd";
+  const cardTotals = calcOrder([...meals, ...products], {
+    discountCategory: "sc-pwd",
+    type: "percentage",
+    value: CARD_PERCENT,
+  });
+
   const calculateDiscountPreview = () => {
     const value = parseFloat(discountValue);
     if (isNaN(value) || value <= 0) return 0;
@@ -68,20 +82,20 @@ export default function OrderTotalDiscountModal({
   const newTotal = currentTotal - discountPreview;
 
   const handleValidateAndOpenPasscode = () => {
-    const value = parseFloat(discountValue);
+    const value = isCard ? CARD_PERCENT : parseFloat(discountValue);
 
     // Validation
-    if (!discountValue || isNaN(value) || value <= 0) {
+    if (isNaN(value) || value <= 0) {
       setError("Please enter a valid discount value");
       return;
     }
 
-    if (discountType === "percentage" && value > 100) {
+    if (!isCard && discountType === "percentage" && value > 100) {
       setError("Percentage cannot exceed 100%");
       return;
     }
 
-    if (discountType === "fixed" && value > currentTotal) {
+    if (!isCard && discountType === "fixed" && value > currentTotal) {
       setError(`Fixed amount cannot exceed ₱${currentTotal.toFixed(2)}`);
       return;
     }
@@ -111,23 +125,27 @@ export default function OrderTotalDiscountModal({
     setShowPasscodeModal(true);
   };
 
-  const handlePasscodeSuccess = () => {
-    const value = parseFloat(discountValue);
+  const handlePasscodeSuccess = (manager: VerifiedUser) => {
+    const value = isCard ? CARD_PERCENT : parseFloat(discountValue);
     let finalNote = discountNote.trim();
 
     if (discountCategory === "voucher") {
       finalNote = finalNote || `Voucher: ${discountCode.trim()}`;
     } else if (discountCategory === "sc-pwd") {
-      finalNote =
-        finalNote ||
-        `Card: ${discountCardNum.trim()} | Exp: ${discountCardExp.trim()}${
-          customerName.trim() ? ` | Name: ${customerName.trim()}` : ""
-        }`;
+      // The card is always kept, the sales book needs it
+      finalNote = [
+        `Card: ${discountCardNum.trim()}`,
+        `Exp: ${discountCardExp.trim()}`,
+        customerName.trim() && `Name: ${customerName.trim()}`,
+        finalNote,
+      ]
+        .filter(Boolean)
+        .join(" | ");
     }
 
     onApplyDiscount({
       discountCategory,
-      type: discountType,
+      type: isCard ? "percentage" : discountType,
       value,
       code: discountCategory === "voucher" ? discountCode.trim() : undefined,
       customerName: customerName.trim() || undefined,
@@ -136,6 +154,7 @@ export default function OrderTotalDiscountModal({
       discountCardExp:
         discountCategory === "sc-pwd" ? discountCardExp.trim() : undefined,
       discountNote: finalNote || undefined,
+      approvedBy: manager.userId,
     });
     handleClose();
   };
@@ -308,6 +327,11 @@ export default function OrderTotalDiscountModal({
 
                 {discountCategory === "sc-pwd" && (
                   <div className="space-y-4 mb-5">
+                    <p className="text-sm text-gray-700 bg-green-50 border border-green-200 rounded-lg p-3">
+                      Every item loses its VAT, then gets {CARD_PERCENT}% off.
+                      Use this only when the whole order is for the card
+                      holder. Otherwise put the discount on their items.
+                    </p>
                     <div>
                       <Label
                         htmlFor="customerName"
@@ -373,6 +397,8 @@ export default function OrderTotalDiscountModal({
                 )}
 
                 {/* Discount Type Selection */}
+                {!isCard && (
+                <>
                 <div className="mb-5">
                   <Label className="text-sm font-semibold text-gray-700 mb-2 block">
                     Discount Type
@@ -473,6 +499,9 @@ export default function OrderTotalDiscountModal({
                   />
                 </div>
 
+                </>
+                )}
+
                 {/* Note Input */}
                 <div className="mb-5">
                   <Label
@@ -495,7 +524,36 @@ export default function OrderTotalDiscountModal({
                 </div>
 
                 {/* Preview */}
-                {discountValue && parseFloat(discountValue) > 0 && (
+                {isCard && (
+                  <div className="mb-5 bg-green-50 border border-green-200 rounded-lg p-3 text-sm space-y-1">
+                    {(
+                      [
+                        ["Menu prices", cardTotals.subTotal],
+                        ["Item discounts", -cardTotals.itemDiscountTotal],
+                        ["VAT removed", -cardTotals.vatRemoved],
+                        [
+                          `SC/PWD discount (${CARD_PERCENT}%)`,
+                          -cardTotals.orderTotalDiscount,
+                        ],
+                      ] as const
+                    )
+                      .filter(([, amount]) => amount !== 0)
+                      .map(([label, amount]) => (
+                        <div key={label} className="flex justify-between">
+                          <span className="text-gray-600">{label}</span>
+                          <span className="font-semibold">
+                            {amount < 0 && "-"}
+                            {formatCurrency(Math.abs(amount))}
+                          </span>
+                        </div>
+                      ))}
+                    <div className="flex justify-between border-t border-green-200 pt-1 font-bold text-green-800">
+                      <span>New total</span>
+                      <span>{formatCurrency(cardTotals.grandTotal)}</span>
+                    </div>
+                  </div>
+                )}
+                {!isCard && discountValue && parseFloat(discountValue) > 0 && (
                   <div
                     className={`mb-5 bg-${color}-50 border border-${color}-200 rounded-lg p-3`}
                     style={{
@@ -596,10 +654,10 @@ export default function OrderTotalDiscountModal({
                 </Button>
                 <Button
                   onClick={handleValidateAndOpenPasscode}
-                  disabled={!discountValue}
+                  disabled={!isCard && !discountValue}
                   className="flex-1 h-11 text-white disabled:bg-gray-300 disabled:cursor-not-allowed"
                   style={{
-                    backgroundColor: discountValue
+                    backgroundColor: isCard || discountValue
                       ? color === "purple"
                         ? "#9333ea"
                         : color === "green"
@@ -617,13 +675,13 @@ export default function OrderTotalDiscountModal({
       </AnimatePresence>
 
       {/* Passcode Modal */}
-      <SecurityPasscodeModal
+      <ManagerPasscodeModal
         isOpen={showPasscodeModal}
         onClose={() => setShowPasscodeModal(false)}
         onSuccess={handlePasscodeSuccess}
-        correctCode="123456"
         textMessage="Enter manager code to authorize order discount"
-        digitCount={6}
+        branchId={Number(localStorage.getItem("branch"))}
+        startSession={false}
       />
     </>
   );

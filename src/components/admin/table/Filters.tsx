@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import ClientFilter from "./ClientFilter";
 import { useGetBranchUsersQuery } from "@/store/api/User";
+import { isoDay } from "@/function/reusables/reuseables";
 
 interface FiltersBarProps {
   onFilterChange?: (filters: Record<string, any>) => void;
@@ -24,7 +25,7 @@ const getDateRange = (
   quickFilter: string,
 ): { start_date: string; end_date: string } => {
   const today = new Date();
-  const formatDate = (d: Date) => d.toISOString().split("T")[0]; // YYYY-MM-DD
+  const formatDate = isoDay;
 
   switch (quickFilter) {
     case "today":
