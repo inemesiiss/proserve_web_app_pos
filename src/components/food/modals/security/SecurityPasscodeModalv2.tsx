@@ -30,6 +30,7 @@ import {
   savePinUsers,
   verifyPinOffline,
 } from "@/services/offlinePin";
+import { withLocalShift } from "@/services/shift";
 import {
   saveCashierSession,
   updateCashierActivity,
@@ -179,10 +180,15 @@ export default function SecurityPasscodeModal({
           userId,
           passCode: pin,
         }).unwrap();
-        rememberPin(branchId, userId, pin, result).catch(console.error);
+        await rememberPin(branchId, userId, pin, result).catch(console.error);
+        result = await withLocalShift(branchId, result, true);
       } catch (err) {
         if (!isConnectionError(err)) throw err;
-        result = await verifyPinOffline(branchId, userId, pin);
+        result = await withLocalShift(
+          branchId,
+          await verifyPinOffline(branchId, userId, pin),
+          false,
+        );
       }
 
       // Use the fullName from dropdown data (selectedUserData) as it's more reliable
@@ -194,8 +200,6 @@ export default function SecurityPasscodeModal({
         cashierId: result.branchUserId,
         cashierFullname: displayName,
         hasLogin: result.hasLogin,
-        breakUntil: result.breakUntil, // Save break status from API
-        breakId: result.breakId, // Save break ID from API
       });
 
       // Update activity timestamp

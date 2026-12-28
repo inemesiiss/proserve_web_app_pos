@@ -168,7 +168,11 @@ export default function FoodTotalDiscountPaymentSection() {
     savingRef.current = true;
     setIsCreatingTransaction(true);
     try {
-      const sale = await recordSale(transactionPayload);
+      const sale = await recordSale(transactionPayload, {
+        discount: itemDiscountTotal + orderTotalDiscount,
+        vatExempt: totals.vatExemptSales,
+        paid: totals.linePaid,
+      });
       setInvoiceNum(sale.invoiceNum);
       setOrderNum(sale.orderNum);
       setPaymentReference(reference);

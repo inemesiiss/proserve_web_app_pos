@@ -2,6 +2,7 @@
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { startPosSync } from "@/services/posSync";
+import { clearManagerToken } from "@/services/managerAccess";
 import type { ReactNode } from "react";
 import UpperNavBar from "./components/cashier/UpperNavBar";
 import FoodOrderSummary from "./components/cashier/OrderSummary";
@@ -22,6 +23,9 @@ export default function FoodLayout({
 }: LayoutProps) {
   const location = useLocation();
   const isTransactionPage = location.pathname.startsWith("/food/transaction");
+
+  // Back at the terminal: the admin pages need the manager PIN again
+  useEffect(clearManagerToken, []);
 
   // Keep products, prices and unsent sales in sync on every POS screen
   useEffect(() => {

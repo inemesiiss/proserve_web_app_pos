@@ -2,6 +2,7 @@ import api from "./api";
 import { viewUser } from "@/store/auth/authSlice";
 import { store } from "@/store";
 import axios from "axios";
+import { clearManagerToken } from "./managerAccess";
 
 export interface LoginCredentials {
   email: string;
@@ -69,6 +70,7 @@ class AuthService {
    */
 
   async login(credentials: LoginCredentials): Promise<LoginResponse> {
+    clearManagerToken(); // of the login before
     try {
       const response = await api.post<LoginResponse>(
         "api/user/login/",

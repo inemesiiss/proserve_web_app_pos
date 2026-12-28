@@ -1,3 +1,5 @@
+import DownloadCsv from "@/components/admin/table/DownloadCsv";
+import { adminApi } from "@/store/api/Admin";
 import { useEffect, useState } from "react";
 import { SideBar } from "@/components/admin/SideBar";
 import TerminalActionButtons from "@/components/admin/table/TerminalActionButtons";
@@ -36,6 +38,9 @@ const handleSubmitBranch = () => {
   // console.log("New branch data:", data);
   // Add your API call here to save the branch
 };
+
+const nameOf = (list: { data?: { data?: IdName[] } }, id: number) =>
+  list.data?.data?.find((x) => String(x.id) === String(id))?.name;
 
 function BMTerminal() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -92,12 +97,8 @@ function BMTerminal() {
     setCurrentPage(1);
   };
 
-  const handleDownloadCSV = () => {
-    console.log("Download CSV clicked");
-  };
-
   const getClientDropdown = useGetClientsQuery({});
-  const getBranchDropdown = useGetAllBranchQuery({ cid: client });
+  const getBranchDropdown = useGetAllBranchQuery({ cid: client, own: true });
   const getTerminal = useGetTerminalQuery({
     search: searchQuery,
     id: client1,
@@ -144,7 +145,12 @@ function BMTerminal() {
         setCount(getTerminal.data.count);
       }, 100);
     }
-  }, [getTerminal.isSuccess, getTerminal.data]);
+  }, [
+    getTerminal.isSuccess,
+    getTerminal.data,
+    getClientDropdown.data,
+    getBranchDropdown.data,
+  ]);
 
   const role = Number(localStorage.getItem("role"));
 
@@ -204,12 +210,19 @@ function BMTerminal() {
                 Go
               </Button>
 
-              <Button
-                className="bg-blue-500 hover:bg-blue-600 text-white"
-                onClick={handleDownloadCSV}
-              >
-                Download CSV
-              </Button>
+              <DownloadCsv
+                name="terminals"
+                source={adminApi.endpoints.getTerminal}
+                filters={{ search: searchQuery, id: client1, bid: branch1 }}
+                columns={[
+              ["Account", (r) => nameOf(getClientDropdown, r.client)],
+              ["Branch", (r) => nameOf(getBranchDropdown, r.branch)],
+              ["Terminal ID", (r) => r.terminal_id],
+              ["Term (months)", (r) => r.contract_term],
+              ["Renewal Date", (r) => r.renewal],
+              ["Active", (r) => (r.status === 1 ? "Yes" : "No")],
+                ]}
+              />
             </div>
 
             <Search

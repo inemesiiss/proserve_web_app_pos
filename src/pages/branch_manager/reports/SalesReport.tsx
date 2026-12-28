@@ -1,3 +1,4 @@
+import { useReportBranch } from "@/context/ReportBranch";
 import { useState, useMemo } from "react";
 import { Search } from "@/components/ui/search";
 import { Pagination } from "@/components/ui/pagination";
@@ -18,16 +19,6 @@ import type { SalesReportItem } from "@/types/reports";
 import { SalesReportDetailsModal } from "./SalesReportDetailsModal";
 import { Loader2 } from "lucide-react";
 import { isoDay } from "@/function/reusables/reuseables";
-
-// Helper function to get branch ID from storage
-const getBranchIdFromStorage = (): number => {
-  const branchValue = localStorage.getItem("branch");
-  if (branchValue) {
-    const branchId = parseInt(branchValue, 10);
-    return isNaN(branchId) ? 1 : branchId;
-  }
-  return 1;
-};
 
 // Helper function to get today's date in YYYY-MM-DD format
 const getTodayDate = (): string => {
@@ -78,7 +69,7 @@ function BMSalesReport() {
   const [startDate, setStartDate] = useState(getTodayDate());
   const [endDate, setEndDate] = useState(getTodayDate());
   const [selectedCashier, setSelectedCashier] = useState("all");
-  const [branchId] = useState<number>(getBranchIdFromStorage());
+  const { branchId } = useReportBranch();
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [selectedSalesReport, setSelectedSalesReport] =
     useState<SalesReportItem | null>(null);

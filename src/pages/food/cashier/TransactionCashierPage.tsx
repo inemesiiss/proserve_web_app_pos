@@ -18,16 +18,15 @@ import {
   X,
   ImageOff,
 } from "lucide-react";
-import { useCreateCashFundMutation } from "@/store/api/Transaction";
 import {
   filterProducts,
   findByBarcode,
-  isConnectionError,
   refreshCatalog,
   usePos,
   type CatalogProduct,
 } from "@/services/posSync";
-import { rememberShift } from "@/services/offlinePin";
+import { breakChanged, startShift } from "@/services/shift";
+import { partsOf, stockLabel, takeFrom } from "@/services/stockLeft";
 import { formatCurrency } from "@/function/reusables/reuseables";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useNavigate } from "react-router-dom";
@@ -37,8 +36,10 @@ import {
   updateCashierActivity,
   isSessionExpired,
   clearCashierSession,
-  isOnBreak,
-  updateBreakUntil,
+  breaksHere,
+  breakTime,
+  currentBreak,
+  getHasLogin,
   type CashierSession,
 } from "@/utils/cashierSession";
 
@@ -82,6 +83,17 @@ const ProductImage = ({ src, alt }: { src: string | null; alt: string }) => {
   );
 };
 
+const StockBadge = ({ text }: { text: string | null }) =>
+  text && (
+    <span
+      className={`absolute left-2 top-2 rounded px-2 py-0.5 text-xs font-semibold text-white ${
+        text.startsWith("Low") ? "bg-amber-600" : "bg-red-600"
+      }`}
+    >
+      {text}
+    </span>
+  );
+
 // Helper function to safely get branch ID from localStorage
 const getBranchIdFromStorage = (): number | null => {
   try {
@@ -99,10 +111,12 @@ const getBranchIdFromStorage = (): number | null => {
 
 export default function FoodTransactionPage() {
   const navigate = useNavigate();
-  const { addItem, setAvailableDiscounts } = useFoodOrder();
-
-  // Cash fund API mutation
-  const [createCashFund] = useCreateCashFundMutation();
+  const {
+    addItem,
+    setAvailableDiscounts,
+    meals: orderMeals,
+    products: orderProducts,
+  } = useFoodOrder();
 
   // Get branch ID from localStorage
   const [branchId, setBranchId] = useState<number | null>(null);
@@ -111,6 +125,7 @@ export default function FoodTransactionPage() {
   // Products, categories and discounts saved on this terminal
   const catalog = usePos((s) => s.catalog);
   const catalogError = usePos((s) => s.catalogError);
+  const stock = usePos((s) => s.stock);
 
   useEffect(() => {
     if (catalog) setAvailableDiscounts(catalog.discounts);
@@ -127,29 +142,16 @@ export default function FoodTransactionPage() {
   // Cash fund modal state - shows when cashier hasn't set their cash fund yet
   const [showCashFundModal, setShowCashFundModal] = useState(false);
   const [requiresCashFund, setRequiresCashFund] = useState(false);
+  const openingRef = useRef(false);
 
   // Break modal state - shows when cashier is on break
   const [showBreakModal, setShowBreakModal] = useState(false);
 
   // Listen for break status changes
   useEffect(() => {
-    const handleBreakStatusChange = (
-      event: CustomEvent<{ isOnBreak: boolean }>,
-    ) => {
-      setShowBreakModal(event.detail.isOnBreak);
-    };
-
-    window.addEventListener(
-      "breakStatusChanged",
-      handleBreakStatusChange as EventListener,
-    );
-
-    return () => {
-      window.removeEventListener(
-        "breakStatusChanged",
-        handleBreakStatusChange as EventListener,
-      );
-    };
+    const check = () => setShowBreakModal(currentBreak() !== null);
+    window.addEventListener("breakStatusChanged", check);
+    return () => window.removeEventListener("breakStatusChanged", check);
   }, []);
 
   // Check for branch ID and cashier session on mount
@@ -170,9 +172,11 @@ export default function FoodTransactionPage() {
     if (session) {
       setCashierSession(session);
 
-      // Check if cashier is currently on break
-      if (isOnBreak()) {
+      if (currentBreak()) {
         setShowBreakModal(true);
+      } else if (!getHasLogin()) {
+        // Reloading the page is not a way around the cash fund
+        askCashFund();
       }
 
       setIsCheckingBranch(false);
@@ -254,6 +258,9 @@ export default function FoodTransactionPage() {
       if (isSessionExpired()) {
         clearCashierSession();
         setCashierSession(null);
+        // A break goes on. It is back on the screen after the PIN.
+        setShowBreakModal(false);
+        setShowCashFundModal(false);
         setShowPasscodeModal(true);
         toast.warning("Session expired due to inactivity", {
           description: "Please enter your passcode to continue",
@@ -273,6 +280,11 @@ export default function FoodTransactionPage() {
     };
   }, [cashierSession]);
 
+  const askCashFund = () => {
+    setRequiresCashFund(true);
+    setShowCashFundModal(true);
+  };
+
   // Handle successful passcode verification
   const handlePasscodeSuccess = (verifiedUser: any) => {
     setCashierSession({
@@ -280,29 +292,20 @@ export default function FoodTransactionPage() {
       cashierFullname: verifiedUser.fullName,
     });
     setShowPasscodeModal(false);
+    breakChanged(); // the header and the break screen follow this cashier
 
-    // Priority 1: Check if cashier is on break (break_until is set and not expired)
-    if (verifiedUser.breakUntil) {
-      const breakEndTime = new Date(verifiedUser.breakUntil).getTime();
-      const currentTime = Date.now();
-
-      if (currentTime < breakEndTime) {
-        // Cashier is still on break, show break modal
-        updateBreakUntil(verifiedUser.breakUntil);
-        setShowBreakModal(true);
-        toast.info(`Welcome back, ${verifiedUser.fullName}!`, {
-          description: "You are currently on break.",
-          duration: 3000,
-        });
-        return; // Don't proceed to cash fund check
-      }
+    // Priority 1: a break that was not ended, also when it took too long
+    if (currentBreak()) {
+      toast.info(`Welcome back, ${verifiedUser.fullName}!`, {
+        description: "Time in to end your break.",
+        duration: 3000,
+      });
+      return; // Don't proceed to cash fund check
     }
 
-    // Priority 2: Check if cashier needs to set cash fund (hasLogin = false means first login of the day)
+    // Priority 2: a new shift starts with a cash fund
     if (!verifiedUser.hasLogin) {
-      // Cashier hasn't set their cash fund yet, show the modal
-      setRequiresCashFund(true);
-      setShowCashFundModal(true);
+      askCashFund();
       toast.info(`Welcome, ${verifiedUser.fullName}!`, {
         description: "Please set your beginning cash fund to continue.",
         duration: 3000,
@@ -319,12 +322,17 @@ export default function FoodTransactionPage() {
   // Handle time in from break
   const handleTimeIn = () => {
     setShowBreakModal(false);
-    // Check if cashier needs cash fund after timing in
-    // This would depend on your business logic
+    if (!getHasLogin()) askCashFund();
     toast.success("You're back! Ready to serve.", {
       duration: 2000,
     });
   };
+
+  const onBreakHere = showPasscodeModal
+    ? breaksHere()
+        .map((b) => `${b.cashierName} until ${breakTime(b.until)}`)
+        .join(", ")
+    : "";
 
   // Handle cash fund confirmation
   const handleCashFundConfirm = async (fundData: CashFundData) => {
@@ -333,41 +341,32 @@ export default function FoodTransactionPage() {
       return;
     }
 
+    if (!branchId || openingRef.current) return; // a double tap is one shift
+    openingRef.current = true;
     try {
-      // Send cash fund data to backend API
-      await createCashFund({
-        userId: cashierSession.cashierId,
-        img: fundData.photoData,
-        thousand: fundData.denominations.thousand,
-        fiveHundred: fundData.denominations.fiveHundred,
-        twoHundred: fundData.denominations.twoHundred,
-        oneHundred: fundData.denominations.oneHundred,
-        fifty: fundData.denominations.fifty,
-        twenty: fundData.denominations.twenty,
-        twentyCoins: fundData.denominations.twentyCoins,
-        tenCoins: fundData.denominations.tenCoins,
-        fiveCoins: fundData.denominations.fiveCoins,
-        oneCoins: fundData.denominations.oneCoins,
-        centavos: fundData.denominations.centavos,
-      }).unwrap();
-
+      const { offline } = await startShift(
+        {
+          branchId,
+          userId: cashierSession.cashierId,
+          cashierName: cashierSession.cashierFullname,
+        },
+        fundData,
+      );
       setShowCashFundModal(false);
       setRequiresCashFund(false);
-      if (branchId) {
-        void rememberShift(branchId, cashierSession.cashierId, true);
-      }
       toast.success("Cash fund set successfully!", {
-        description: `Starting amount: P${fundData.totalAmount.toLocaleString()}`,
+        description: `Starting amount: P${fundData.totalAmount.toLocaleString()}${offline ? ". Saved on this terminal, sent when the connection returns." : ""}`,
         duration: 3000,
       });
-    } catch (error: any) {
+    } catch (error) {
       console.error("Failed to create cash fund:", error);
+      askCashFund(); // the window closed itself
       toast.error("Failed to set cash fund", {
-        description: isConnectionError(error)
-          ? "Opening a shift needs an internet connection. After that you can sell offline."
-          : error?.data?.message || "Please try again",
+        description: error instanceof Error ? error.message : "Please try again",
         duration: 6000,
       });
+    } finally {
+      openingRef.current = false;
     }
   };
 
@@ -376,6 +375,7 @@ export default function FoodTransactionPage() {
     clearCashierSession();
     setCashierSession(null);
     setRequiresCashFund(false);
+    setShowBreakModal(false);
     toast.info("You have been logged out", {
       description: "Please select a user to continue",
       duration: 2000,
@@ -432,8 +432,8 @@ export default function FoodTransactionPage() {
       toast.error(`No product with barcode ${code}`, { duration: 3000 });
       return;
     }
-    handleAdd(product);
-    if (!hasOptions(product)) {
+    // A stock warning must not disappear behind this message
+    if (!handleAdd(product) && !hasOptions(product)) {
       toast.success(`Added: ${product.prod_name}`, { duration: 1500 });
     }
   };
@@ -496,19 +496,66 @@ export default function FoodTransactionPage() {
     }, [apiProducts]);
 
   // ✅ Handle add to cart - check if product needs customization
-  const handleAdd = (product: CatalogProduct) => {
+  // Returns whether there was a stock warning
+  const handleAdd = (product: CatalogProduct): boolean => {
     if (hasOptions(product)) {
       // Open modal if there are actual variants to choose from
       setSelectedProduct(product);
       setShowCustomizationModal(true);
-    } else {
-      // Add directly to cart with default components if no variants
-      addDirectToCart(product);
+      return false;
     }
+    // Add directly to cart with default components if no variants
+    return addDirectToCart(product);
+  };
+
+  // What is left after the order on the screen
+  const leftNow = takeFrom(
+    stock,
+    [...orderMeals, ...orderProducts].map((i) => ({
+      productId: i.id,
+      quantity: i.qty,
+      is_voided: i.isVoid,
+      customization: i.customization,
+    })),
+  );
+
+  /** What a card shows: the usual parts of a meal count too */
+  const cardStock = (product: CatalogProduct) =>
+    stockLabel(leftNow, [
+      product.id,
+      ...(product.compositions ?? []).map((c) => c.default_prod.id),
+    ]);
+
+  /** Selling goes on: the shelf is right, not the system */
+  const warnAboutStock = (
+    name: string,
+    id: number,
+    customization?: { selected?: { id: string | number } }[],
+  ): boolean => {
+    const short = partsOf(id, customization).filter(
+      (part) => leftNow[part]?.left <= 0,
+    );
+    if (!short.length) return false;
+    const names = short.map(
+      (part) =>
+        customization?.find((c) => Number(c.selected?.id) === part)?.selected as
+          | { name?: string }
+          | undefined,
+    );
+    toast.warning(
+      `${names.map((s) => s?.name ?? name).join(", ")}: no more stock in the system`,
+      {
+        id: `stock-${id}`,
+        description:
+          "If you have it, you can sell it. Tell the manager to count it.",
+        duration: 5000,
+      },
+    );
+    return true;
   };
 
   // ✅ Add item directly to cart without customization
-  const addDirectToCart = (product: CatalogProduct) => {
+  const addDirectToCart = (product: CatalogProduct): boolean => {
     const price = product.basePrice;
 
     // For products with compositions (bundles/meals), automatically include default components
@@ -527,6 +574,11 @@ export default function FoodTransactionPage() {
       }));
     }
 
+    const warned = warnAboutStock(
+      product.prod_name,
+      product.id,
+      customizationDetails,
+    );
     addItem({
       vatable: product.vatable,
       id: product.id,
@@ -539,6 +591,7 @@ export default function FoodTransactionPage() {
       category: product.prod_categ.toString(),
       customization: customizationDetails,
     });
+    return warned;
   };
 
   // ✅ Handle customization confirmation from modal
@@ -560,6 +613,11 @@ export default function FoodTransactionPage() {
             : customization.totalPrice;
       }
 
+      warnAboutStock(
+        product.prod_name,
+        product.id,
+        customization.customizationDetails,
+      );
       addItem({
         vatable: product.vatable,
         id: product.id,
@@ -642,7 +700,6 @@ export default function FoodTransactionPage() {
           showEndOfDay={true}
           cashierName={cashierSession?.cashierFullname}
           onCashierLogout={handleCashierLogout}
-          onBreakStart={() => setShowBreakModal(true)}
           onEndOfDay={() => {
             clearCashierSession();
             navigate("/food/main");
@@ -758,11 +815,12 @@ export default function FoodTransactionPage() {
                 return (
                   <motion.div
                     key={`product-${product.id}`}
-                    className="bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
+                    className="relative bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: index * 0.05 }}
                   >
+                    <StockBadge text={cardStock(product)} />
                     <ProductImage src={imageUrl} alt={displayName} />
                     <div className="flex flex-col items-center justify-between flex-1 min-h-0">
                       <div className="text-sm font-bold text-gray-800 text-center">
@@ -808,11 +866,12 @@ export default function FoodTransactionPage() {
                     return (
                       <motion.div
                         key={`individual-${product.id}`}
-                        className="bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
+                        className="relative bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.05 }}
                       >
+                        <StockBadge text={cardStock(product)} />
                         <ProductImage src={imageUrl} alt={product.prod_code} />
                         <div className="flex flex-col items-center justify-between flex-1 min-h-0">
                           <div className="text-sm font-bold text-gray-800 text-center">
@@ -852,11 +911,12 @@ export default function FoodTransactionPage() {
                     return (
                       <motion.div
                         key={`individual-var-${product.id}`}
-                        className="bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px] border-2 border-blue-200"
+                        className="relative bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px] border-2 border-blue-200"
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.05 }}
                       >
+                        <StockBadge text={cardStock(product)} />
                         <ProductImage src={imageUrl} alt={product.prod_code} />
                         <div className="flex flex-col items-center justify-between flex-1 min-h-0">
                           <div className="text-sm font-bold text-gray-800 text-center">
@@ -899,11 +959,12 @@ export default function FoodTransactionPage() {
                     return (
                       <motion.div
                         key={`bundle-${product.id}`}
-                        className="bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
+                        className="relative bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px]"
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.05 }}
                       >
+                        <StockBadge text={cardStock(product)} />
                         <ProductImage src={imageUrl} alt={product.prod_code} />
                         <div className="flex flex-col items-center justify-between flex-1 min-h-0">
                           <div className="text-sm font-bold text-gray-800 text-center">
@@ -943,11 +1004,12 @@ export default function FoodTransactionPage() {
                     return (
                       <motion.div
                         key={`bundle-var-${product.id}`}
-                        className="bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px] border-2 border-purple-200"
+                        className="relative bg-white rounded-lg shadow hover:shadow-lg transition-all p-3 flex flex-col items-center justify-between text-center h-[240px] border-2 border-purple-200"
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.05 }}
                       >
+                        <StockBadge text={cardStock(product)} />
                         <ProductImage src={imageUrl} alt={product.prod_code} />
                         <div className="flex flex-col items-center justify-between flex-1 min-h-0">
                           <div className="text-sm font-bold text-gray-800 text-center">
@@ -1040,7 +1102,11 @@ export default function FoodTransactionPage() {
         onClose={() => setShowPasscodeModal(false)}
         onSuccess={handlePasscodeSuccess}
         branchId={branchId || 1}
-        textMessage="Please select your name and enter your PIN to access the cashier system."
+        textMessage={
+          onBreakHere
+            ? `On break: ${onBreakHere}. Select your name and enter your PIN.`
+            : "Please select your name and enter your PIN to access the cashier system."
+        }
         allowClose={false}
         showBackButton={true}
         onBack={() => navigate("/food/main")}
@@ -1062,6 +1128,7 @@ export default function FoodTransactionPage() {
       <OnBreakModal
         isOpen={showBreakModal}
         onTimeIn={handleTimeIn}
+        onSwitchCashier={handleCashierLogout}
         cashierName={cashierSession?.cashierFullname}
       />
     </div>

@@ -1,3 +1,4 @@
+import { useReportBranch } from "@/context/ReportBranch";
 import { isoDay } from "@/function/reusables/reuseables";
 import { useState, useMemo } from "react";
 import { Search } from "@/components/ui/search";
@@ -23,16 +24,6 @@ const ATTENDANCE_TYPES = {
 
 // Get API base URL for images
 const API_BASE_URL = import.meta.env.VITE_API_DOMAIN || "";
-
-// Helper function to get branch ID from storage
-const getBranchIdFromStorage = (): number => {
-  const branchValue = localStorage.getItem("branch");
-  if (branchValue) {
-    const branchId = parseInt(branchValue, 10);
-    return isNaN(branchId) ? 1 : branchId;
-  }
-  return 1;
-};
 
 // Helper function to format date for display
 const formatTime = (dateString: string | null): string => {
@@ -69,13 +60,12 @@ const calculateTotalHours = (attendance: AttendanceRecord[]): string => {
   if (!timeInRecord) return "-";
 
   const timeIn = new Date(timeInRecord.time_in);
-  const timeOut = timeOutRecord?.time_in
-    ? new Date(timeOutRecord.time_in)
-    : timeInRecord.time_out
-    ? new Date(timeInRecord.time_out)
-    : null;
+  const ended =
+    timeOutRecord?.time_in || timeOutRecord?.time_out || timeInRecord.time_out;
+  const timeOut = ended ? new Date(ended) : null;
 
-  if (!timeOut) return "Active";
+  // An earlier end belongs to the shift before this one
+  if (!timeOut || timeOut < timeIn) return "Active";
 
   const diffMs = timeOut.getTime() - timeIn.getTime();
   const hours = Math.floor(diffMs / (1000 * 60 * 60));
@@ -104,6 +94,19 @@ const getBreakLabel = (bHours: number): string => {
   }
 };
 
+/** How long a break really took, and whether that was too long */
+const breakLength = (rec: AttendanceRecord) => {
+  if (!rec.time_out) return { text: "Not ended yet", over: false };
+  const taken = Math.round(
+    (new Date(rec.time_out).getTime() - new Date(rec.time_in).getTime()) /
+      60_000,
+  );
+  const over = taken - rec.b_hours;
+  return over > 0
+    ? { text: `${taken} mins taken, ${over} over`, over: true }
+    : { text: `${taken} mins taken`, over: false };
+};
+
 // Interface for transformed table data
 interface TransformedAttendanceData {
   id: number;
@@ -123,7 +126,8 @@ interface TransformedAttendanceData {
 
 // Transform API data to table format
 const transformAttendanceData = (
-  results: BranchUserAttendance[]
+  results: BranchUserAttendance[],
+  branchName: string,
 ): TransformedAttendanceData[] => {
   return results.map((user) => {
     const attendance = user.attendance || [];
@@ -159,11 +163,14 @@ const transformAttendanceData = (
     return {
       id: user.id,
       nameOfAgent: user.fullname,
-      assignedBranch: `Branch ${getBranchIdFromStorage()}`,
+      assignedBranch: branchName,
       timeIn: formatTime(timeInRecord?.time_in || null),
       timeInImg: timeInRecord?.in_img || null,
       timeOut: formatTime(
-        timeOutRecord?.time_in || timeInRecord?.time_out || null
+        timeOutRecord?.time_in ||
+          timeOutRecord?.time_out ||
+          timeInRecord?.time_out ||
+          null
       ),
       timeOutImg: timeOutRecord?.in_img || timeInRecord?.out_img || null,
       oneHour: formatDuration(oneHourBreaks),
@@ -323,7 +330,16 @@ function AttendanceDetailModal({
                         {getBreakLabel(breakRecord.b_hours)} #{index + 1}
                       </span>
                       <span className="text-sm text-amber-600 dark:text-amber-500 bg-amber-100 dark:bg-amber-900/40 px-2 py-1 rounded">
-                        {breakRecord.b_hours} mins allowed
+                        {breakRecord.b_hours} mins allowed,{" "}
+                        <span
+                          className={
+                            breakLength(breakRecord).over
+                              ? "font-semibold text-red-700 dark:text-red-400"
+                              : ""
+                          }
+                        >
+                          {breakLength(breakRecord).text}
+                        </span>
                       </span>
                     </div>
 
@@ -421,7 +437,7 @@ function BMAttendanceReport() {
   const [pageSize, setPageSize] = useState(10);
   const [useShowMore] = useState(false);
   const [selectedDate, setSelectedDate] = useState(getTodayDate());
-  const [branchId] = useState<number>(getBranchIdFromStorage());
+  const { branchId, branchName } = useReportBranch();
 
   // Modal states
   const [selectedAttendance, setSelectedAttendance] =
@@ -450,8 +466,8 @@ function BMAttendanceReport() {
   // Transform API data to table format
   const tableData = useMemo(() => {
     if (!attendanceData?.results) return [];
-    return transformAttendanceData(attendanceData.results);
-  }, [attendanceData]);
+    return transformAttendanceData(attendanceData.results, branchName);
+  }, [attendanceData, branchName]);
 
   const totalItems = attendanceData?.count || 0;
   const totalPages = Math.ceil(totalItems / pageSize);

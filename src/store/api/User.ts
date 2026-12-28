@@ -47,6 +47,8 @@ interface VerifyPasscodeApiResponse {
     break_until: string | null; // ISO date string when break ends, null if not on break
     break_id: number | null; // ID of the active break record
   };
+  /** Only for a manager: opens the admin pages */
+  manager_token?: string;
   message?: string;
 }
 
@@ -58,6 +60,7 @@ export interface VerifiedUser {
   hasLogin: boolean;
   breakUntil: string | null; // ISO date string when break ends
   breakId: number | null; // ID of the active break record
+  managerToken?: string;
 }
 
 // Transform API response to dropdown-friendly format
@@ -128,6 +131,7 @@ export const userApi = createApi({
           hasLogin: data.has_login,
           breakUntil: data.break_until,
           breakId: data.break_id,
+          managerToken: response.manager_token,
         };
       },
     }),

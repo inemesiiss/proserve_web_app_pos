@@ -91,7 +91,10 @@ export default function AddUserAccessModal({
     }
   }, [getClientDropdown.isSuccess, getClientDropdown.data]);
 
-  const getBranchDropdown = useGetAllBranchQuery({ cid: formData.client });
+  const getBranchDropdown = useGetAllBranchQuery({
+    cid: formData.client,
+    own: true,
+  });
   useEffect(() => {
     if (getBranchDropdown.isSuccess && getBranchDropdown.data) {
       setBranch(getBranchDropdown.data.data);
@@ -120,7 +123,7 @@ export default function AddUserAccessModal({
         fullname: data.fullname,
         password: "",
         profile: Number(data.profile),
-        status: 1,
+        status: data.status,
       });
     } else if (isOpen) {
       setFormData(initial);
@@ -134,6 +137,7 @@ export default function AddUserAccessModal({
       if (
         formData.fullname !== "" &&
         formData.password !== "" &&
+        Number(formData.profile) !== 0 &&
         formData.branch !== 0
       ) {
         try {
@@ -267,10 +271,17 @@ export default function AddUserAccessModal({
                   </div>
 
                   <div className="grid max-w-md items-center gap-1 ">
-                    <Label htmlFor="date">Password</Label>
+                    <Label htmlFor="date">
+                      PIN (6 digits)
+                      {type === 2 && (
+                        <span className="pl-1 text-blue-500 text-[10px]">
+                          (leave blank to keep the PIN)
+                        </span>
+                      )}
+                    </Label>
                     <Input
                       type="text"
-                      placeholder="Password"
+                      placeholder="PIN"
                       value={formData.password}
                       onChange={(e) => {
                         const value = e.target.value;
@@ -294,7 +305,7 @@ export default function AddUserAccessModal({
                       onValueChange={(value) => handleChange("profile", value)}
                     >
                       <SelectTrigger className="bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100">
-                        <SelectValue placeholder="Select client" />
+                        <SelectValue placeholder="Select profile" />
                       </SelectTrigger>
                       <SelectContent>
                         {profile.map((item1: IdName) => (
@@ -305,6 +316,29 @@ export default function AddUserAccessModal({
                       </SelectContent>
                     </Select>
                   </div>
+
+                  {type === 2 && (
+                    <div className="grid max-w-md items-center gap-1 ">
+                      <Label htmlFor="access-status">Active</Label>
+                      <Select
+                        value={String(formData.status)}
+                        onValueChange={(value) => handleChange("status", value)}
+                      >
+                        <SelectTrigger
+                          id="access-status"
+                          className="bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="1">Yes</SelectItem>
+                          <SelectItem value="2">
+                            No, the PIN stops working
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                 </div>
 
                 {/* Action Buttons */}

@@ -5,16 +5,14 @@ const CASHIER_ID_KEY = "cashierId";
 const CASHIER_NAME_KEY = "cashierFullname";
 const CASHIER_LAST_ACTIVITY_KEY = "cashierLastActivity";
 const CASHIER_HAS_LOGIN_KEY = "cashierHasLogin";
-const CASHIER_BREAK_UNTIL_KEY = "cashierBreakUntil";
-const CASHIER_BREAK_ID_KEY = "cashierBreakId";
+const BREAK_KEY = "posBreak:"; // + cashier id
+const LONGEST_BREAK_MS = 12 * 60 * 60 * 1000; // the server uses the same
 const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes in milliseconds
 
 export interface CashierSession {
   cashierId: number;
   cashierFullname: string;
   hasLogin?: boolean;
-  breakUntil?: string | null; // ISO date string when break ends
-  breakId?: number | null; // ID of the active break record
 }
 
 // Save cashier session to localStorage
@@ -28,117 +26,65 @@ export const saveCashierSession = (session: CashierSession): void => {
     if (session.hasLogin !== undefined) {
       localStorage.setItem(CASHIER_HAS_LOGIN_KEY, session.hasLogin.toString());
     }
-
-    // Save breakUntil - rewrite every time cashier logs in
-    if (session.breakUntil !== undefined) {
-      if (session.breakUntil) {
-        localStorage.setItem(CASHIER_BREAK_UNTIL_KEY, session.breakUntil);
-      } else {
-        localStorage.removeItem(CASHIER_BREAK_UNTIL_KEY);
-      }
-    }
-
-    // Save breakId - rewrite every time cashier logs in
-    if (session.breakId !== undefined) {
-      if (session.breakId) {
-        localStorage.setItem(CASHIER_BREAK_ID_KEY, session.breakId.toString());
-      } else {
-        localStorage.removeItem(CASHIER_BREAK_ID_KEY);
-      }
-    }
   } catch (error) {
     console.error("Error saving cashier session:", error);
   }
 };
 
-// Update break until time (called when starting a break)
-export const updateBreakUntil = (
-  breakUntil: string | null,
-  breakId?: number | null
-): void => {
-  try {
-    if (breakUntil) {
-      localStorage.setItem(CASHIER_BREAK_UNTIL_KEY, breakUntil);
-    } else {
-      localStorage.removeItem(CASHIER_BREAK_UNTIL_KEY);
-    }
+/**
+ * A break that was not ended yet. Kept for each cashier, so it survives the
+ * 15 minutes of inactivity, a restart, and another cashier using the terminal.
+ */
+export interface CashierBreak {
+  /** Id this terminal gave it, or null when it was started elsewhere */
+  ref: string | null;
+  /** Id on the server, when that is known */
+  id: number | null;
+  startedAt: string;
+  until: string;
+  cashierName: string;
+}
 
-    if (breakId !== undefined) {
-      if (breakId) {
-        localStorage.setItem(CASHIER_BREAK_ID_KEY, breakId.toString());
-      } else {
-        localStorage.removeItem(CASHIER_BREAK_ID_KEY);
-      }
-    }
-  } catch (error) {
-    console.error("Error updating break until:", error);
-  }
-};
+export const saveCashierBreak = (userId: number, value: CashierBreak): void =>
+  localStorage.setItem(BREAK_KEY + userId, JSON.stringify(value));
 
-// Clear break (called when timing in from break)
-export const clearBreakUntil = (): void => {
-  try {
-    localStorage.removeItem(CASHIER_BREAK_UNTIL_KEY);
-    localStorage.removeItem(CASHIER_BREAK_ID_KEY);
-  } catch (error) {
-    console.error("Error clearing break until:", error);
-  }
-};
+export const clearCashierBreak = (userId: number): void =>
+  localStorage.removeItem(BREAK_KEY + userId);
 
-// Get break ID
-export const getBreakId = (): number | null => {
+export const cashierBreak = (userId: number): CashierBreak | null => {
   try {
-    const breakId = localStorage.getItem(CASHIER_BREAK_ID_KEY);
-    if (!breakId) return null;
-    return parseInt(breakId, 10);
-  } catch (error) {
-    console.error("Error getting break ID:", error);
+    const saved = localStorage.getItem(BREAK_KEY + userId);
+    const value: CashierBreak | null = saved ? JSON.parse(saved) : null;
+    if (!value) return null;
+    const age = Date.now() - new Date(value.startedAt).getTime();
+    return age < LONGEST_BREAK_MS ? value : null;
+  } catch {
     return null;
   }
 };
 
-// Check if cashier is currently on break
-export const isOnBreak = (): boolean => {
-  try {
-    const breakUntil = localStorage.getItem(CASHIER_BREAK_UNTIL_KEY);
-    if (!breakUntil) return false;
+/** Everyone who is on a break from this terminal */
+export const breaksHere = (): CashierBreak[] =>
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith(BREAK_KEY))
+    .map((key) => cashierBreak(Number(key.slice(BREAK_KEY.length))))
+    .filter((b) => b !== null);
 
-    const breakEndTime = new Date(breakUntil).getTime();
-    const currentTime = Date.now();
+/** The signed-in cashier, also when the session is about to expire */
+export const currentCashierId = (): number | null =>
+  Number(localStorage.getItem(CASHIER_ID_KEY)) || null;
 
-    return currentTime < breakEndTime;
-  } catch (error) {
-    console.error("Error checking break status:", error);
-    return false;
-  }
+/** The break of the signed-in cashier, also when it takes too long */
+export const currentBreak = (): CashierBreak | null => {
+  const userId = currentCashierId();
+  return userId ? cashierBreak(userId) : null;
 };
 
-// Get break end time
-export const getBreakUntil = (): string | null => {
-  try {
-    return localStorage.getItem(CASHIER_BREAK_UNTIL_KEY);
-  } catch (error) {
-    console.error("Error getting break until:", error);
-    return null;
-  }
-};
-
-// Get remaining break time in milliseconds
-export const getBreakRemainingTime = (): number => {
-  try {
-    const breakUntil = localStorage.getItem(CASHIER_BREAK_UNTIL_KEY);
-    if (!breakUntil) return 0;
-
-    const breakEndTime = new Date(breakUntil).getTime();
-    const currentTime = Date.now();
-    const remaining = breakEndTime - currentTime;
-
-    return remaining > 0 ? remaining : 0;
-  } catch (error) {
-    console.error("Error getting break remaining time:", error);
-    return 0;
-  }
-};
+export const breakTime = (iso: string): string =>
+  new Date(iso).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 // Check if cashier has already logged in today (hasLogin = true means cash fund already set)
 export const getHasLogin = (): boolean => {
@@ -220,7 +166,6 @@ export const clearCashierSession = (): void => {
     localStorage.removeItem(CASHIER_NAME_KEY);
     localStorage.removeItem(CASHIER_LAST_ACTIVITY_KEY);
     localStorage.removeItem(CASHIER_HAS_LOGIN_KEY);
-    localStorage.removeItem(CASHIER_BREAK_UNTIL_KEY);
   } catch (error) {
     console.error("Error clearing cashier session:", error);
   }

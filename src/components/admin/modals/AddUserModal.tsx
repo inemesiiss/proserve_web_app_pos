@@ -20,6 +20,8 @@ import {
 } from "@/store/api/Admin";
 import type { IdName } from "./AddAccountModal";
 import { ComboBox } from "@/components/reusables/Barangay";
+import { ComboBoxCheck } from "@/components/reusables/ComboBoxCheck";
+import { AREA_MANAGER, SUPER_ADMIN } from "@/utils/roles";
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
 import type { RootState } from "@/store";
@@ -37,6 +39,8 @@ interface UserFormData {
   id: number;
   client: number;
   branch: number;
+  /** Of an Area Manager */
+  branches: number[];
   user_id: string;
   password: string;
   fullname: string;
@@ -59,6 +63,7 @@ export default function AddUserModal({
     id: 0,
     client: 0,
     branch: 0,
+    branches: [],
     user_id: "",
     password: "",
     fullname: "",
@@ -90,9 +95,22 @@ export default function AddUserModal({
     onClose();
   };
 
-  const handleChange = (field: keyof UserFormData, value: string) => {
+  const handleChange = (
+    field: keyof UserFormData,
+    value: string | number[],
+  ) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
+
+  const isArea = Number(formData.profile) === AREA_MANAGER;
+  const hasBranch = isArea
+    ? formData.branches.length > 0
+    : Number(formData.branch) !== 0;
+  // What is sent: the first branch is also the main one
+  const form = () =>
+    JSON.stringify(
+      isArea ? { ...formData, branch: formData.branches[0] } : formData,
+    );
 
   const getProfiles = useGetProfileQuery({ type: 1 });
   const getClientDropdown = useGetClientsQuery({});
@@ -121,6 +139,7 @@ export default function AddUserModal({
         id: data.id,
         client: data.client,
         branch: data.branch,
+        branches: data.branches ?? [data.branch],
         user_id: data.user_id,
         password: "",
         fullname: data.fullname,
@@ -145,11 +164,12 @@ export default function AddUserModal({
       } else if (
         formData.user_id !== "" &&
         formData.password !== "" &&
-        formData.branch !== 0
+        Number(formData.profile) !== 0 &&
+        hasBranch
       ) {
         try {
           const formData1 = new FormData();
-          formData1.append("datas", JSON.stringify(formData));
+          formData1.append("datas", form());
 
           const checkstat = await addUser(formData1).unwrap();
 
@@ -176,15 +196,15 @@ export default function AddUserModal({
         toast.error("Please complete required fields.");
       }
     } else {
-      if (formData.user_id !== "" && formData.branch !== 0) {
+      if (formData.user_id !== "" && hasBranch) {
         setLoading(true);
         try {
           const formData1 = new FormData();
-          formData1.append("datas", JSON.stringify(formData));
+          formData1.append("datas", form());
           formData1.append("tid", String(formData.id));
 
           const checkstat = await upUser(formData1).unwrap();
-          if (checkstat.success) {
+          if (checkstat.success && checkstat.error !== 1) {
             handleClose();
             toast.success("Successfully Updated.");
             setLoading(false);
@@ -228,7 +248,7 @@ export default function AddUserModal({
               {/* Header */}
               <div className="flex items-center justify-between p-6 border-b border-gray-200 dark:border-gray-700">
                 <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-                  {type === 1 ? `Add New` : `Update`} Manager Access
+                  {type === 1 ? `Add New` : `Update`} License User
                 </h2>
                 <button
                   onClick={handleClose}
@@ -260,23 +280,42 @@ export default function AddUserModal({
                       list={client || []}
                       onSelect={(id: string) => {
                         handleChange("client", id);
+                        handleChange("branches", []);
                       }}
                     />
                   </div>
 
                   <div className="grid max-w-md items-center gap-1 ">
                     <Label htmlFor="date">
-                      Branch <span className="text-red-500">*</span>
+                      {isArea ? "Branches" : "Branch"}{" "}
+                      <span className="text-red-500">*</span>
                     </Label>
-                    <ComboBox
-                      label=""
-                      openKey="branch"
-                      valueId={formData.branch}
-                      list={branch || []}
-                      onSelect={(id: string) => {
-                        handleChange("branch", id);
-                      }}
-                    />
+                    {isArea ? (
+                      <ComboBoxCheck
+                        label=""
+                        values={formData.branches}
+                        list={branch || []}
+                        onChange={(ids: number[]) =>
+                          handleChange("branches", ids)
+                        }
+                        disabled={Number(formData.client) === 0}
+                      />
+                    ) : (
+                      <ComboBox
+                        label=""
+                        openKey="branch"
+                        valueId={formData.branch}
+                        list={branch || []}
+                        onSelect={(id: string) => {
+                          handleChange("branch", id);
+                        }}
+                      />
+                    )}
+                    {isArea && Number(formData.client) === 0 && (
+                      <span className="text-blue-500 text-[10px]">
+                        Choose the client first
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid max-w-md items-center gap-1 ">
@@ -366,7 +405,7 @@ export default function AddUserModal({
                       onValueChange={(value) => handleChange("profile", value)}
                     >
                       <SelectTrigger className="bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100">
-                        <SelectValue placeholder="Select client" />
+                        <SelectValue placeholder="Select profile" />
                       </SelectTrigger>
                       <SelectContent>
                         {profile.map((item1: IdName) => (
@@ -378,7 +417,7 @@ export default function AddUserModal({
                     </Select>
                   </div>
 
-                  {currentRole === "4" && (
+                  {(type === 2 || Number(currentRole) === SUPER_ADMIN) && (
                     <div className="grid max-w-md items-center gap-1 ">
                       <Label htmlFor="date">Active </Label>
                       <Select

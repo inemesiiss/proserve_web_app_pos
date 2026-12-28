@@ -1,3 +1,4 @@
+import { useReportBranch } from "@/context/ReportBranch";
 import { useState } from "react";
 import FiltersBar from "@/components/admin/table/Filters";
 import DataTable from "@/components/admin/table/Tables";
@@ -25,7 +26,7 @@ function ProductMixReport() {
     end_date?: string;
   }>({});
   const search = useDebouncedValue(searchQuery, 300);
-  const branchId = Number(localStorage.getItem("branch"));
+  const { branchId } = useReportBranch();
 
   const { data, isFetching, isError } = useGetProductSalesQuery(
     {

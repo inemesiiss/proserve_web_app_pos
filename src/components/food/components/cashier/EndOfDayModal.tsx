@@ -1,6 +1,13 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Printer, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
+import {
+  X,
+  Printer,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  WifiOff,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   listPrinters,
@@ -8,6 +15,7 @@ import {
   receiptPrinterName,
 } from "@/services/printer";
 import {
+  isConnectionError,
   refreshCatalog,
   syncSales,
   unsentSales,
@@ -15,12 +23,16 @@ import {
 } from "@/services/posSync";
 import ManagerPasscodeModal from "@/components/food/modals/security/ManagerPasscodeModal";
 import { formatCurrency } from "@/function/reusables/reuseables";
-import { rememberShift } from "@/services/offlinePin";
+import { endShiftOffline, shiftEnded } from "@/services/shift";
+import { userShiftEvents } from "@/services/shiftEvents";
 import {
-  useLazyGetEodDetailsQuery,
+  fetchShift,
+  localReport,
+  type ClosedShift,
+  type ShiftSummary,
+} from "@/services/shiftReport";
+import {
   useConfirmEodMutation,
-  type EodDetailsResponse,
-  type ConfirmEodResponse,
   type EodPurchase,
 } from "@/store/api/Transaction";
 import { getCashierSession } from "@/utils/cashierSession";
@@ -54,19 +66,23 @@ export default function EndOfDayModal({
   const [askManager, setAskManager] = useState(false);
 
   // EOD data from APIs
-  const [eodDetails, setEodDetails] = useState<
-    EodDetailsResponse["data"] | null
-  >(null);
-  const [eodConfirmData, setEodConfirmData] = useState<
-    ConfirmEodResponse["data"] | null
-  >(null);
+  const [eodDetails, setEodDetails] = useState<ShiftSummary | null>(null);
+  // Set once the shift has ended. After that only printing can go wrong.
+  const [eodConfirmData, setEodConfirmData] = useState<ClosedShift | null>(
+    null,
+  );
+  // The figures come from this terminal, because the server is not reached
+  const [offline, setOffline] = useState(false);
+  const [unsentCount, setUnsentCount] = useState(0);
+  const [endedElsewhere, setEndedElsewhere] = useState(false);
+  /** The same End of Day, however often it is sent */
+  const refRef = useRef("");
 
   const branchId = parseInt(localStorage.getItem("branch") || "0", 10);
   const cashierSession = getCashierSession();
   const { settings: deviceSettings } = useDeviceSettings();
 
   // API hooks
-  const [triggerGetEodDetails] = useLazyGetEodDetailsQuery();
   const [confirmEod] = useConfirmEodMutation();
 
   // Reset on open
@@ -76,31 +92,52 @@ export default function EndOfDayModal({
       setPrintError(null);
       setRefused([]);
       setAskManager(false);
+      setOffline(false);
+      setUnsentCount(0);
+      setEndedElsewhere(false);
+      refRef.current = crypto.randomUUID();
       setEodDetails(null);
       setEodConfirmData(null);
     }
   }, [isOpen]);
 
-  // Step 1 -> Step 2: User clicks "Yes, End Shift" -> call GET get_eod_details
+  const showLocalSummary = async (cashierId: number, unsent: number) => {
+    const report = await localReport(branchId, cashierId);
+    if (!report) {
+      setPrintError(
+        "There is no connection, and this terminal does not have the figures of this shift yet. Connect to the internet once, then end the shift.",
+      );
+      setStep("error");
+      return;
+    }
+    setOffline(true);
+    setUnsentCount(unsent);
+    setEodDetails(report.summary);
+    setStep("summary");
+  };
+
+  // Step 1 -> Step 2: User clicks "Yes, End Shift" -> show the shift summary
   const handleConfirmEndShift = async (withoutRefused = false) => {
     if (!branchId || !cashierSession?.cashierId) {
       setPrintError("Missing branch or cashier information.");
       setStep("error");
       return;
     }
+    const { cashierId } = cashierSession;
 
     setStep("loading");
     try {
-      // The report is made on the server: every sale has to be there first
-      await refreshCatalog(); // the connection may be back already
+      // The connection may be back already. Then the server makes the report,
+      // and every sale has to be there first.
+      const online = await refreshCatalog();
       await syncSales(true);
       const unsent = await unsentSales();
-      const { waiting } = unsent;
-      if (waiting > 0) {
-        setPrintError(
-          `${waiting} offline ${waiting === 1 ? "sale has" : "sales have"} not been sent yet. Connect to the internet, then end the shift.`,
+      const events = await userShiftEvents(branchId, cashierId);
+      if (!online || unsent.waiting > 0 || events.length > 0) {
+        await showLocalSummary(
+          cashierId,
+          unsent.waiting + unsent.refused.length,
         );
-        setStep("error");
         return;
       }
       setRefused(unsent.refused);
@@ -108,12 +145,14 @@ export default function EndOfDayModal({
         setStep("refused");
         return;
       }
-      const result = await triggerGetEodDetails({
-        branchId,
-        cashierId: cashierSession.cashierId,
-      }).unwrap();
-
-      if (result.success && result.data) {
+      const result = await fetchShift(branchId, cashierId);
+      if (result.success && result.data?.on_shift === false) {
+        setEndedElsewhere(true);
+        setPrintError(
+          "This shift was already ended, maybe on another terminal. You can find it in the sales report.",
+        );
+        setStep("error");
+      } else if (result.success && result.data) {
         setEodDetails(result.data);
         setStep("summary");
       } else {
@@ -121,6 +160,11 @@ export default function EndOfDayModal({
         setStep("error");
       }
     } catch (err: any) {
+      if (isConnectionError(err)) {
+        const { waiting, refused } = await unsentSales();
+        await showLocalSummary(cashierId, waiting + refused.length);
+        return;
+      }
       console.error("EOD details error:", err);
       setPrintError(
         err?.data?.message || err?.message || "Failed to load EOD details.",
@@ -129,26 +173,67 @@ export default function EndOfDayModal({
     }
   };
 
-  // Step 2 -> Step 3: User clicks "Confirm & Print" -> call POST confirm_eod
+  /** Written to this terminal, sent when the connection returns. */
+  const endOnThisTerminal = async (
+    cashierId: number,
+    cashierName: string,
+    at: string,
+  ) => {
+    const report = await localReport(branchId, cashierId);
+    if (!report) throw new Error("The figures of this shift are missing.");
+    const { waiting, refused } = await unsentSales();
+    await endShiftOffline(
+      { branchId, userId: cashierId, cashierName },
+      refRef.current,
+      at,
+      report.closed.total_sales,
+    );
+    setOffline(true);
+    setUnsentCount(waiting + refused.length);
+    setEodConfirmData(report.closed);
+    await printReceipt(report.closed, true, waiting + refused.length);
+  };
+
+  // Step 2 -> Step 3: User clicks "Confirm & Print" -> end the shift
   const handleConfirmAndPrint = async () => {
     if (!branchId || !cashierSession?.cashierId) {
       setPrintError("Missing branch or cashier information.");
       setStep("error");
       return;
     }
+    const { cashierId, cashierFullname } = cashierSession;
+    const at = new Date().toISOString();
 
     setStep("confirming");
     try {
-      const result = await confirmEod({
-        branchId,
-        cashierId: cashierSession.cashierId,
-      }).unwrap();
+      if (offline) {
+        await endOnThisTerminal(cashierId, cashierFullname, at);
+        return;
+      }
+      let result;
+      try {
+        result = await confirmEod({
+          branchId,
+          cashierId,
+          clientRef: refRef.current,
+          at,
+          sentAt: at,
+        }).unwrap();
+      } catch (err) {
+        if (!isConnectionError(err)) throw err;
+        // Maybe the server has it, maybe not. Sent again it counts once.
+        await endOnThisTerminal(cashierId, cashierFullname, at);
+        return;
+      }
 
       if (result.success && result.data) {
         setEodConfirmData(result.data);
-        void rememberShift(branchId, cashierSession.cashierId, false);
-        // Now print the receipt with purchases
-        await printReceipt(result.data);
+        await shiftEnded({
+          branchId,
+          userId: cashierId,
+          cashierName: cashierFullname,
+        }).catch(console.error);
+        await printReceipt(result.data, false, 0);
       } else {
         setPrintError(result.message || "No transactions found for EOD.");
         setStep("error");
@@ -181,7 +266,9 @@ export default function EndOfDayModal({
   }
 
   const generateEndOfDayReceipt = (
-    data: NonNullable<ConfirmEodResponse["data"]>,
+    data: ClosedShift,
+    isOffline: boolean,
+    unsent: number,
   ): string => {
     let branchName = "";
     try {
@@ -208,16 +295,13 @@ export default function EndOfDayModal({
     receipt += ` Cashier Name   : ${cashierName}\n\n`;
 
     // Table Header
-    // Columns: Date and Time(18) | OR #(14) | Disc(8) | VAT-Ex(8) | Grand(10)
+    // Exactly LINE_WIDTH wide, or the printer breaks every row in two:
+    // time(11) invoice(9) and three amounts(8), with a space between them
     const sep = "-".repeat(LINE_WIDTH);
+    const tableRow = (first: string, ...amounts: string[]) =>
+      [first.padEnd(21), ...amounts.map((a) => a.padStart(8))].join(" ") + "\n";
     receipt += sep + "\n";
-    receipt +=
-      " Date and Time    " +
-      "OR #          " +
-      "Disc    " +
-      "VAT-Ex  " +
-      "Grand Tot " +
-      "\n";
+    receipt += tableRow("Date  Time  OR #", "Disc", "VAT-Ex", "Total");
     receipt += sep + "\n";
 
     let totalDiscount = 0;
@@ -226,8 +310,9 @@ export default function EndOfDayModal({
     const purchases = data.purchases || [];
 
     purchases.forEach((t: EodPurchase) => {
-      const dateStr = dayjs(t.completed_at).format("MM/DD/YY, hh:mm A");
-      const orNum = (t.invoice_num || "N/A").slice(-13);
+      const dateStr = dayjs(t.completed_at).format("MM/DD HH:mm");
+      // Terminal and number. The branch is at the top of the report.
+      const orNum = (t.invoice_num || "N/A").slice(-9);
       const disc = safeNum(t.total_items_discount);
       const vatEx = safeNum(t.vat_exempt_sales);
       const grand = safeNum(t.grand_total);
@@ -236,31 +321,24 @@ export default function EndOfDayModal({
       totalVATExempt += vatEx;
       totalGrand += grand;
 
-      // Row: date(18) or#(14) disc(8) vat(8) grand(10)
-      receipt +=
-        " " +
-        dateStr.padEnd(17) +
-        orNum.padEnd(14) +
-        formatPeso(disc).padStart(7) +
-        " " +
-        formatPeso(vatEx).padStart(7) +
-        " " +
-        formatPeso(grand).padStart(9) +
-        "\n";
+      receipt += tableRow(
+        `${dateStr} ${orNum}`,
+        formatPeso(disc),
+        formatPeso(vatEx),
+        formatPeso(grand),
+      );
     });
 
     receipt += sep + "\n";
 
     // Totals Row
     receipt +=
-      " " +
-      "Total".padEnd(31) +
-      formatPeso(totalDiscount).padStart(7) +
-      " " +
-      formatPeso(totalVATExempt).padStart(7) +
-      " " +
-      formatPeso(totalGrand).padStart(9) +
-      "\n\n";
+      tableRow(
+        "Total",
+        formatPeso(totalDiscount),
+        formatPeso(totalVATExempt),
+        formatPeso(totalGrand),
+      ) + "\n";
 
     receipt += "=".repeat(LINE_WIDTH) + "\n\n";
 
@@ -280,7 +358,13 @@ export default function EndOfDayModal({
       receipt += ` Refunds Paid:       -${formatPeso(cashRefunds)}\n`;
     }
     receipt += ` Cash in Drawer:     ${formatPeso(safeNum(data.init_cash_fund) + safeNum(data.total_cash) - cashRefunds)}\n\n`;
-    if (refused.length > 0) {
+    if (isOffline) {
+      receipt += " MADE WITHOUT A CONNECTION\n";
+      receipt += " Figures of this terminal. The server gets\n";
+      receipt += " this report when the connection returns.\n";
+      if (unsent > 0) receipt += ` Sales still to be sent: ${unsent}\n`;
+      receipt += "\n";
+    } else if (refused.length > 0) {
       const total = refused.reduce((sum, s) => sum + s.total, 0);
       receipt += ` NOT INCLUDED: ${refused.length} sale(s), ${formatPeso(total)}\n`;
       receipt += " The server did not take them yet.\n\n";
@@ -300,39 +384,23 @@ export default function EndOfDayModal({
   };
 
   const printReceipt = async (
-    data: NonNullable<ConfirmEodResponse["data"]>,
+    data: ClosedShift,
+    isOffline: boolean,
+    unsent: number,
   ) => {
     setStep("printing");
     try {
-      const receipt = generateEndOfDayReceipt(data);
+      const receipt = generateEndOfDayReceipt(data, isOffline, unsent);
       const printerName = receiptPrinterName(deviceSettings.receiptPrinter);
 
       if (!printerName) {
-        // Fallback: browser print
-        const printWindow = window.open("", "_blank", "width=400,height=600");
-        if (printWindow) {
-          printWindow.document.write(`
-            <html>
-              <head>
-                <title>End of Day Report</title>
-                <style>
-                  @page { size: 80mm auto; margin: 5mm; }
-                  body { font-family: 'Courier New', monospace; font-size: 11px; margin: 0; padding: 10px; white-space: pre; }
-                </style>
-              </head>
-              <body>${receipt}</body>
-            </html>
-          `);
-          printWindow.document.close();
-          printWindow.print();
-          printWindow.close();
-        }
-        setStep("success");
-        setTimeout(() => onConfirm(), 2000);
+        setPrintError(
+          "No receipt printer is chosen yet. Choose one in Device Settings.",
+        );
+        setStep("error");
         return;
       }
 
-      // Tauri native printing
       const printers = await listPrinters();
 
       if (!printers || printers.length === 0) {
@@ -365,7 +433,7 @@ export default function EndOfDayModal({
   // Retry printing with already confirmed data
   const handleRetryPrint = async () => {
     if (eodConfirmData) {
-      await printReceipt(eodConfirmData);
+      await printReceipt(eodConfirmData, offline, unsentCount);
     }
   };
 
@@ -510,6 +578,22 @@ export default function EndOfDayModal({
                   </p>
                 </div>
 
+                {offline && (
+                  <div
+                    role="status"
+                    className="mx-8 mt-4 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
+                  >
+                    <WifiOff size={20} className="shrink-0" />
+                    <p>
+                      No connection. These are the figures of this terminal
+                      {unsentCount > 0 &&
+                        `, with ${unsentCount} ${unsentCount === 1 ? "sale" : "sales"} still to be sent`}
+                      . You can end the shift now. The server gets it when the
+                      connection returns.
+                    </p>
+                  </div>
+                )}
+
                 {/* Summary Cards */}
                 <div className="grid grid-cols-3 gap-3 px-8 py-5">
                   <div className="bg-blue-50 rounded-xl p-4 text-center">
@@ -525,11 +609,15 @@ export default function EndOfDayModal({
                   </div>
                   <div className="bg-green-50 rounded-xl p-4 text-center">
                     <div className="text-xs text-green-600 font-semibold uppercase tracking-wider mb-1">
-                      Cash Received
+                      Cash Sales
                     </div>
                     <div className="text-xl font-bold text-green-800">
                       ₱
-                      {eodDetails.total_cash_received.toLocaleString("en-PH", {
+                      {(
+                        eodDetails.total_cash ??
+                        eodDetails.total_sales -
+                          eodDetails.total_cashless_received
+                      ).toLocaleString("en-PH", {
                         minimumFractionDigits: 2,
                       })}
                     </div>
@@ -714,7 +802,10 @@ export default function EndOfDayModal({
                   Report Printed Successfully!
                 </p>
                 <p className="text-sm text-gray-500 mt-2">
-                  Your shift has ended. Closing...
+                  Your shift has ended.
+                  {offline &&
+                    " It is saved on this terminal and sent when the connection returns."}{" "}
+                  Closing...
                 </p>
               </div>
             )}
@@ -726,17 +817,33 @@ export default function EndOfDayModal({
                   <AlertCircle className="w-10 h-10 text-red-600" />
                 </div>
                 <p className="text-lg font-bold text-red-700">
-                  Operation Failed
+                  {eodConfirmData
+                    ? "Shift ended, report not printed"
+                    : endedElsewhere
+                      ? "Shift already ended"
+                      : "Operation Failed"}
                 </p>
                 <p className="text-sm text-gray-500 mt-2 mb-6">{printError}</p>
                 <div className="flex gap-3 justify-center">
-                  <Button
-                    variant="outline"
-                    onClick={() => setStep(eodDetails ? "summary" : "confirm")}
-                    className="px-6 py-3 rounded-xl font-semibold"
-                  >
-                    Back
-                  </Button>
+                  {eodConfirmData || endedElsewhere ? (
+                    <Button
+                      variant="outline"
+                      onClick={onConfirm}
+                      className="px-6 py-3 rounded-xl font-semibold"
+                    >
+                      {eodConfirmData ? "Finish Without Printing" : "Finish"}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        setStep(eodDetails ? "summary" : "confirm")
+                      }
+                      className="px-6 py-3 rounded-xl font-semibold"
+                    >
+                      Back
+                    </Button>
+                  )}
                   {eodConfirmData && (
                     <Button
                       onClick={handleRetryPrint}

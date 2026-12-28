@@ -1,3 +1,5 @@
+import DownloadCsv from "@/components/admin/table/DownloadCsv";
+import { adminApi } from "@/store/api/Admin";
 import { useEffect, useState } from "react";
 import { SideBar } from "@/components/admin/SideBar";
 import AccountActionButtons from "@/components/admin/table/AccountActionButtons";
@@ -88,10 +90,6 @@ function BMAccounts() {
     setAccountFilter1(accountFilter);
     setPlanFilter1(planFilter);
     setCurrentPage(1);
-  };
-
-  const handleDownloadCSV = () => {
-    console.log("Download CSV clicked");
   };
 
   const handleSubmitAccount = (data: any) => {
@@ -213,12 +211,21 @@ function BMAccounts() {
                 Go
               </Button>
 
-              <Button
-                className="bg-blue-500 hover:bg-blue-600 text-white"
-                onClick={handleDownloadCSV}
-              >
-                Download CSV
-              </Button>
+              <DownloadCsv
+                name="accounts"
+                source={adminApi.endpoints.getClientsList}
+                filters={{ search: searchQuery, type: planFilter1, id: accountFilter1 }}
+                columns={[
+              ["Account", (r) => r.name],
+              ["Contact Person", (r) => r.c_person],
+              ["Email", (r) => r.email],
+              ["Start Date", (r) => r.start_date],
+              ["End Date", (r) => r.end_date],
+              ["Renewal Date", (r) => r.renewal],
+              ["Plan", (r) => r.subscription_n],
+              ["No of Licenses", (r) => r.no_license],
+                ]}
+              />
             </div>
 
             <Search

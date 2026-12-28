@@ -83,7 +83,7 @@ function BMUserAccess() {
   const handleSubmitUser = () => {};
 
   const getClientDropdown = useGetClientsQuery({});
-  const getBranchDropdown = useGetAllBranchQuery({ cid: client });
+  const getBranchDropdown = useGetAllBranchQuery({ cid: client, own: true });
   const getProfiles = useGetProfileQuery({ type: 2 });
 
   const getUsers = useGetBranchUsersQuery({
@@ -135,7 +135,13 @@ function BMUserAccess() {
         setCount(getUsers.data.count);
       }, 300);
     }
-  }, [getUsers.isSuccess, getUsers.data]);
+  }, [
+    getUsers.isSuccess,
+    getUsers.data,
+    getClientDropdown.data,
+    getBranchDropdown.data,
+    getProfiles.data,
+  ]);
 
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-900">

@@ -53,7 +53,7 @@ const breakTypes: BreakType[] = [
     duration: "45 min",
     durationMinutes: 45,
     description:
-      "An extended 45-minute break, for more complex tasks or personal appointments.",
+      "Up to 45 minutes for the restroom or a personal need.",
     icon: <Waves className="w-8 h-8" />,
   },
   {
@@ -62,7 +62,7 @@ const breakTypes: BreakType[] = [
     duration: "20 min",
     durationMinutes: 20,
     description:
-      "A 20-minute break specifically for administrative tasks or urgent calls.",
+      "20 minutes with your supervisor or coach.",
     icon: <Target className="w-8 h-8" />,
   },
   {
@@ -71,7 +71,7 @@ const breakTypes: BreakType[] = [
     duration: "10 min",
     durationMinutes: 10,
     description:
-      "A brief 10-minute break to prepare for an upcoming team meeting or briefing.",
+      "10 minutes for a team meeting or briefing.",
     icon: <Users className="w-8 h-8" />,
   },
 ];

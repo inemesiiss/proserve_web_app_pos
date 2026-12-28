@@ -1,3 +1,5 @@
+import DownloadCsv from "@/components/admin/table/DownloadCsv";
+import { adminApi } from "@/store/api/Admin";
 import { useEffect, useState } from "react";
 import { SideBar } from "@/components/admin/SideBar";
 import ProductActionButtons from "@/components/admin/table/ProductActionButtons";
@@ -32,6 +34,9 @@ const productColumns = [
   { key: "is_active", label: "ACTIVE" },
   { key: "edit", label: "EDIT" },
 ];
+
+const nameOf = (list: { data?: { data?: IdName[] } }, id: number) =>
+  list.data?.data?.find((x) => String(x.id) === String(id))?.name;
 
 function BMProduct() {
   const apiDomain = import.meta.env.VITE_API_DOMAIN;
@@ -86,10 +91,6 @@ function BMProduct() {
     setCurrentPage(1);
   };
 
-  const handleDownloadCSV = () => {
-    console.log("Download CSV clicked");
-  };
-
   const handleSubmitProduct = () => {
     // console.log("New branch data:", data);
     // Add your API call here to save the branch
@@ -111,7 +112,7 @@ function BMProduct() {
         ...item,
         client: getClientDropdown?.data?.data.find(
           (item1: any) => item1.id === item.client,
-        ).name,
+        )?.name,
         image: (
           <div>
             <img src={apiDomain + item.image} className="w-8 h-8" />
@@ -142,7 +143,11 @@ function BMProduct() {
       setTotalPages(Math.ceil(getProduct?.data?.count / pageSize));
       setCount(getProduct.data.count);
     }
-  }, [getProduct.isSuccess, getProduct.data]);
+  }, [
+    getProduct.isSuccess,
+    getProduct.data,
+    getClientDropdown.data,
+  ]);
 
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -186,12 +191,21 @@ function BMProduct() {
                 Go
               </Button>
 
-              <Button
-                className="bg-blue-500 hover:bg-blue-600 text-white"
-                onClick={handleDownloadCSV}
-              >
-                Download CSV
-              </Button>
+              <DownloadCsv
+                name="products"
+                source={adminApi.endpoints.getProducts}
+                filters={{ search: searchQuery, id: client1 }}
+                columns={[
+              ["Client Name", (r) => nameOf(getClientDropdown, r.client)],
+              ["Product Category", (r) => r.categ],
+              ["Product Name", (r) => r.prod_name],
+              ["Barcode", (r) => r.prod_code],
+              ["Price", (r) => r.price],
+              ["Size / Option", (r) => r.prod_size],
+              ["Unit of Measure", (r) => r.uom],
+              ["Active", (r) => (r.is_active ? "Yes" : "No")],
+                ]}
+              />
             </div>
 
             <Search

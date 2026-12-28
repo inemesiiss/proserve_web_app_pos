@@ -13,7 +13,10 @@ import {
   Menu,
   ChevronLeft,
   BookText,
+  ChartColumn,
+  Boxes,
 } from "lucide-react";
+import { CASHIER, currentRole, MANAGER, AREA_MANAGER } from "@/utils/roles";
 import Logo from "@/assets/PROSERVELOGO.png";
 import { Link, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
@@ -60,7 +63,7 @@ export const SideBar = React.forwardRef<HTMLDivElement, SideBarProps>(
       });
     }, [location.pathname]);
 
-    const role = Number(localStorage.getItem("role"));
+    const role = currentRole();
 
     const defaultNavs: NavItem[] = [
       {
@@ -68,11 +71,22 @@ export const SideBar = React.forwardRef<HTMLDivElement, SideBarProps>(
         path: "/bm/dashboard",
         icon: <LayoutDashboard className="w-6 h-6" />,
       },
-      // {
-      //   label: "Reports",
-      //   path: "/admin/reports",
-      //   icon: <BookText className="w-6 h-6" />,
-      // },
+      {
+        label: "Reports",
+        path: "/bm/reports",
+        icon: <ChartColumn className="w-6 h-6" />,
+        // Discount & Promotions has no page. Add it once it shows real data.
+        subPaths: [
+          ["Sales Report", "/bm/reports/sales"],
+          ["Transactions", "/bm/reports/transaction"],
+          ["Product Report", "/bm/reports/product"],
+          ["Attendance", "/bm/reports/attendance"],
+        ].map(([label, path]) => ({
+          label,
+          path,
+          icon: <BookText className="w-6 h-6" />,
+        })),
+      },
       ...(role === 4
         ? [
             {
@@ -97,7 +111,7 @@ export const SideBar = React.forwardRef<HTMLDivElement, SideBarProps>(
         path: "/bm/users",
         icon: <User className="w-6 h-6" />,
         subPaths: [
-          ...(role !== 2
+          ...(role !== MANAGER && role !== AREA_MANAGER
             ? [
                 {
                   label: "Licenses",
@@ -115,7 +129,7 @@ export const SideBar = React.forwardRef<HTMLDivElement, SideBarProps>(
       },
       {
         label: "Product",
-        path: "/bm/product/category",
+        path: "/bm/product",
         icon: <Package className="w-6 h-6" />,
         subPaths: [
           {
@@ -135,9 +149,25 @@ export const SideBar = React.forwardRef<HTMLDivElement, SideBarProps>(
           },
         ],
       },
+      {
+        label: "Inventory",
+        path: "/bm/inventory",
+        icon: <Boxes className="w-6 h-6" />,
+        subPaths: [
+          ["Stock", "/bm/inventory/stock"],
+          ["Recipes", "/bm/inventory/recipes"],
+          ["Inventory Report", "/bm/inventory/report"],
+        ].map(([label, path]) => ({
+          label,
+          path,
+          icon: <BookText className="w-6 h-6" />,
+        })),
+      },
     ];
 
-    const navs = propsNavs ?? defaultNavs;
+    const navs =
+      propsNavs ??
+      (role === CASHIER ? defaultNavs.slice(0, 2) : defaultNavs);
 
     const isActive = (link?: string): boolean => {
       if (!link) return false;

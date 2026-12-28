@@ -1,3 +1,5 @@
+import DownloadCsv from "@/components/admin/table/DownloadCsv";
+import { adminApi } from "@/store/api/Admin";
 import { useEffect, useState } from "react";
 import { SideBar } from "@/components/admin/SideBar";
 import BranchActionButtons from "@/components/admin/table/BranchActionButtons";
@@ -29,6 +31,9 @@ const branchColumns = [
   { key: "status", label: "ACTIVE" },
   { key: "edit", label: "EDIT" },
 ];
+
+const nameOf = (list: { data?: { data?: IdName[] } }, id: number) =>
+  list.data?.data?.find((x) => String(x.id) === String(id))?.name;
 
 function BMBranch() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -85,10 +90,6 @@ function BMBranch() {
     setCurrentPage(1);
   };
 
-  const handleDownloadCSV = () => {
-    console.log("Download CSV clicked");
-  };
-
   const handleSubmitBranch = (data: any) => {
     console.log("New branch data:", data);
     // Add your API call here to save the branch
@@ -118,7 +119,7 @@ function BMBranch() {
               setActiveClientN(
                 getClientDropdown?.data?.data.find(
                   (item1: any) => item1.id === item.client,
-                ).name,
+                )?.name,
               );
               setActiveBranchN(item?.name);
               setActiveBranch(item?.id);
@@ -129,7 +130,7 @@ function BMBranch() {
         ),
         client: getClientDropdown?.data?.data.find(
           (item1: any) => item1.id === item.client,
-        ).name,
+        )?.name,
         address:
           item.block_no +
           " " +
@@ -164,7 +165,11 @@ function BMBranch() {
       setTotalPages(Math.ceil(getBranches?.data?.count / pageSize));
       setCount(getBranches.data.count);
     }
-  }, [getBranches.isSuccess, getBranches.data]);
+  }, [
+    getBranches.isSuccess,
+    getBranches.data,
+    getClientDropdown.data,
+  ]);
 
   const role = Number(localStorage.getItem("role"));
 
@@ -212,12 +217,27 @@ function BMBranch() {
                 Go
               </Button>
 
-              <Button
-                className="bg-blue-500 hover:bg-blue-600 text-white"
-                onClick={handleDownloadCSV}
-              >
-                Download CSV
-              </Button>
+              <DownloadCsv
+                name="branches"
+                source={adminApi.endpoints.getBranchList}
+                filters={{ search: searchQuery, type: "", id: accountFilter1 }}
+                columns={[
+              ["Account Name", (r) => nameOf(getClientDropdown, r.client)],
+              ["Branch Code", (r) => r.code],
+              ["Branch", (r) => r.name],
+              [
+                "Address",
+                (r) =>
+                  [r.block_no, r.subdivision, r.street, r.address1]
+                    .filter(Boolean)
+                    .join(" "),
+              ],
+              ["Contact Person", (r) => r.contact_person],
+              ["Contact No", (r) => r.contact_no],
+              ["Email", (r) => r.email],
+              ["Active", (r) => (r.status === 1 ? "Yes" : "No")],
+                ]}
+              />
             </div>
 
             <Search

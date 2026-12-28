@@ -2,6 +2,7 @@ import { fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import type { BaseQueryFn } from "@reduxjs/toolkit/query";
 import { toast } from "sonner";
 import { logout } from "../auth/authSlice";
+import { clearManagerToken, managerToken } from "@/services/managerAccess";
 import {
   sessionExpiryManager,
   parseTokenExpiryError,
@@ -12,6 +13,11 @@ const baseUrl = `${import.meta.env.VITE_API_DOMAIN}/api`;
 const baseQuery = fetchBaseQuery({
   baseUrl,
   credentials: "include",
+  prepareHeaders: (headers) => {
+    const token = managerToken();
+    if (token) headers.set("X-Manager-Token", token);
+    return headers;
+  },
 });
 
 // Refresh token lock variables (outside the function to share across calls)
@@ -77,11 +83,45 @@ export const baseQueryWithReauth: BaseQueryFn<any, unknown, unknown> = async (
 
   // Many forms ignore errors, so say it here when something is not allowed
   if (result.error?.status === 403) {
-    const data = result.error.data as { message?: string } | undefined;
+    const data = result.error.data as
+      | { message?: string; code?: string }
+      | undefined;
+    // The PIN is too long ago, or the manager was deactivated
+    if (data?.code === "manager_pin") clearManagerToken();
     toast.error(data?.message || "You do not have access to this.", {
       id: "no-access",
     });
   }
 
+  return result;
+};
+
+/**
+ * For the admin forms, which show nothing themselves when a request fails.
+ */
+export const adminBaseQuery: BaseQueryFn<any, unknown, unknown> = async (
+  args,
+  api,
+  extraOptions,
+) => {
+  const result = await baseQueryWithReauth(args, api, extraOptions);
+  const error = result.error as
+    | { status?: number | string; data?: { message?: string } }
+    | undefined;
+  if (
+    error &&
+    api.type === "mutation" &&
+    api.endpoint !== "activateAccount" && // has its own message
+    error.status !== 401 &&
+    error.status !== 403
+  ) {
+    toast.error(
+      typeof error.status === "number"
+        ? error.data?.message ||
+            "This could not be saved. Check the fields and try again."
+        : "No answer from the server. Check the connection, then look in the list whether it was saved.",
+      { id: "not-saved" },
+    );
+  }
   return result;
 };

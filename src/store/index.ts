@@ -6,6 +6,7 @@ import { transactionApi } from "./api/Transaction";
 import { reportsApi } from "./api/Reports";
 import { userApi } from "./api/User";
 import { discountsApi } from "./api/Discounts";
+import { stockApi } from "./api/Stock";
 
 export const store = configureStore({
   reducer: {
@@ -16,6 +17,7 @@ export const store = configureStore({
     [reportsApi.reducerPath]: reportsApi.reducer,
     [userApi.reducerPath]: userApi.reducer,
     [discountsApi.reducerPath]: discountsApi.reducer,
+    [stockApi.reducerPath]: stockApi.reducer,
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware()
@@ -24,7 +26,8 @@ export const store = configureStore({
       .concat(transactionApi.middleware)
       .concat(reportsApi.middleware)
       .concat(userApi.middleware)
-      .concat(discountsApi.middleware),
+      .concat(discountsApi.middleware)
+      .concat(stockApi.middleware),
 });
 
 export type RootState = ReturnType<typeof store.getState>;

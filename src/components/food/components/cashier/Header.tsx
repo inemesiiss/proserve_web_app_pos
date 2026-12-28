@@ -9,12 +9,8 @@ import CashFundModal from "./CashFundModal";
 import type { CashFundData } from "./CashFundModal";
 import { Button } from "@/components/ui/button";
 import { Settings, Coffee, UserCircle, LogOut, Moon } from "lucide-react";
-import {
-  isOnBreak as checkIsOnBreak,
-  updateBreakUntil,
-  getCashierSession,
-} from "@/utils/cashierSession";
-import { useCreateTimeRecordMutation } from "@/store/api/Transaction";
+import { currentBreak, getCashierSession } from "@/utils/cashierSession";
+import { startBreak } from "@/services/shift";
 import { toast } from "sonner";
 import EndOfDayModal from "./EndOfDayModal";
 import SyncStatus from "./SyncStatus";
@@ -28,7 +24,6 @@ interface HeaderProps {
   showEndOfDay?: boolean; // controls visibility of end of day button
   cashierName?: string; // cashier name to display
   onCashierLogout?: () => void; // callback when cashier clicks logout
-  onBreakStart?: () => void; // callback when break starts (to show OnBreakModal)
   onEndOfDay?: () => void; // callback when end of day is confirmed
 }
 
@@ -41,7 +36,6 @@ export default function Header({
   showEndOfDay = false,
   cashierName,
   onCashierLogout,
-  onBreakStart,
   onEndOfDay,
 }: HeaderProps) {
   const [showDeviceSettings, setShowDeviceSettings] = useState(false);
@@ -49,60 +43,21 @@ export default function Header({
   const [showBreakCamera, setShowBreakCamera] = useState(false);
   const [showCashFundModal, setShowCashFundModal] = useState(false);
   const [selectedBreak, setSelectedBreak] = useState<BreakType | null>(null);
-  const [breakType, setBreakType] = useState<"break-in" | "break-out">(
-    "break-in",
-  );
   const [isOnBreak, setIsOnBreak] = useState(false);
-  const [createTimeRecord] = useCreateTimeRecordMutation();
   const [showEndOfDayModal, setShowEndOfDayModal] = useState(false);
 
-  // Helper to get branchId from localStorage
-  const getBranchId = (): number => {
-    try {
-      const branchValue = localStorage.getItem("branch");
-      if (branchValue) {
-        const branchId = parseInt(branchValue, 10);
-        return isNaN(branchId) ? 1 : branchId;
-      }
-      return 1;
-    } catch {
-      return 1;
-    }
-  };
-
-  // Check if cashier is on break when component mounts and listen for changes
+  // Follow breaks that start or end, and another cashier signing in
   useEffect(() => {
-    // Initial check
-    setIsOnBreak(checkIsOnBreak());
-
-    // Listen for break status changes from other components
-    const handleBreakStatusChange = (
-      event: CustomEvent<{ isOnBreak: boolean }>,
-    ) => {
-      setIsOnBreak(event.detail.isOnBreak);
-    };
-
-    window.addEventListener(
-      "breakStatusChanged",
-      handleBreakStatusChange as EventListener,
-    );
-
-    return () => {
-      window.removeEventListener(
-        "breakStatusChanged",
-        handleBreakStatusChange as EventListener,
-      );
-    };
-  }, []);
+    const check = () => setIsOnBreak(currentBreak() !== null);
+    check();
+    window.addEventListener("breakStatusChanged", check);
+    return () => window.removeEventListener("breakStatusChanged", check);
+  }, [cashierName]);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const handleBreakClick = () => {
-    // Only allow starting breaks - ending break is done via Time In in OnBreakModal
-    if (!isOnBreak) {
-      // Start break - show break selection modal
-      setBreakType("break-in");
-      setShowBreakModal(true);
-    }
+    // A break is ended with Time In on the break screen
+    if (!isOnBreak) setShowBreakModal(true);
   };
 
   const handleBreakConfirm = (breakData: BreakType) => {
@@ -111,70 +66,31 @@ export default function Header({
     setShowBreakCamera(true);
   };
 
-  const handleCameraCapture = async (imageData: string, type: string) => {
-    // Close camera modal immediately
+  const handleCameraCapture = async (imageData: string) => {
     setShowBreakCamera(false);
-
-    console.log("Break photo captured:", {
-      type,
-      breakName: selectedBreak?.name,
-      imageData: imageData ? "captured" : "none",
-    });
-
-    if (type === "break-in" && selectedBreak) {
-      // Get cashier session from localStorage
-      const cashierSession = getCashierSession();
-      if (!cashierSession) {
-        toast.error("No active cashier session found");
-        return;
-      }
-
-      const branchId = getBranchId();
-
-      try {
-        // Strip data URL prefix if present (e.g., "data:image/png;base64,")
-        const base64Image = imageData.includes("base64,")
-          ? imageData.split("base64,")[1]
-          : imageData;
-
-        // Call API to create break record with image
-        const response = await createTimeRecord({
-          branchId,
-          userId: cashierSession.cashierId,
-          types: 3, // 3 = BREAK
-          bHours: selectedBreak.durationMinutes,
-          img: base64Image, // Include the captured image (base64 only)
-        }).unwrap();
-
-        console.log("Break API response:", response);
-
-        // Get break_until and break_id from API response
-        const breakUntil = response.data?.break_until || null;
-        const breakId = response.data?.break_id || null;
-
-        // Save break info to localStorage (rewrites existing values)
-        updateBreakUntil(breakUntil, breakId);
-
-        // Dispatch event to notify all components that break has started
-        window.dispatchEvent(
-          new CustomEvent("breakStatusChanged", {
-            detail: { isOnBreak: true },
-          }),
-        );
-
-        toast.success(`${selectedBreak.name} started successfully`);
-        setIsOnBreak(true);
-
-        // Notify parent component to show OnBreakModal
-        if (onBreakStart) {
-          onBreakStart();
-        }
-      } catch (error: any) {
-        console.error("Break API error:", error);
-        toast.error(error?.data?.message || "Failed to start break");
-      }
+    const session = getCashierSession();
+    const branchId = Number(localStorage.getItem("branch"));
+    if (!selectedBreak || !session || !branchId) {
+      toast.error("No active cashier session found");
+      return;
     }
-    // Note: break-out is now handled via OnBreakModal Time In button
+    try {
+      await startBreak(
+        {
+          branchId,
+          userId: session.cashierId,
+          cashierName: session.cashierFullname,
+        },
+        selectedBreak.durationMinutes,
+        imageData,
+      );
+      toast.success(`${selectedBreak.name} started`);
+    } catch (error) {
+      console.error("Break could not be saved:", error);
+      toast.error("The break was not started", {
+        description: "This device could not save it. Please try again.",
+      });
+    }
   };
 
   const handleCashFundConfirm = (fundData: CashFundData) => {
@@ -313,22 +229,12 @@ export default function Header({
           <CameraModal
             isOpen={showBreakCamera}
             onClose={() => setShowBreakCamera(false)}
-            onCapture={(imageData) => handleCameraCapture(imageData, breakType)}
-            title={breakType === "break-in" ? "Break In" : "Break Out"}
-            description={`${selectedBreak?.name || "Break"} - Take a photo to ${
-              breakType === "break-in" ? "start" : "end"
-            } your break`}
-            badge={{
-              emoji: breakType === "break-in" ? "🟢" : "🔴",
-              text:
-                breakType === "break-in" ? "Starting Break" : "Ending Break",
-              color: breakType === "break-in" ? "green" : "red",
-            }}
-            confirmButtonText={
-              breakType === "break-in"
-                ? "Confirm & Start Break"
-                : "Confirm & End Break"
-            }
+            onCapture={handleCameraCapture}
+            title="Break In"
+            description={`${selectedBreak?.name || "Break"} - Take a photo to start your break`}
+            badge={{ emoji: "🟢", text: "Starting Break", color: "green" }}
+            confirmButtonText="Confirm & Start Break"
+            allowWithoutPhoto
           />
         </>
       )}

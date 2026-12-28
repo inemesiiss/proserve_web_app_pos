@@ -1,9 +1,9 @@
 import { createApi } from "@reduxjs/toolkit/query/react";
-import { baseQueryWithReauth } from "./baseQueryWithReauth";
+import { adminBaseQuery } from "./baseQueryWithReauth";
 
 export const adminApi = createApi({
   reducerPath: "adminApi",
-  baseQuery: baseQueryWithReauth,
+  baseQuery: adminBaseQuery,
   tagTypes: ["admin"],
   endpoints: (builder) => ({
     ///api/adminpos/region_list
@@ -56,7 +56,7 @@ export const adminApi = createApi({
     getClientsList: builder.query({
       query: ({ search, id, type, page, pageSize }) => {
         return {
-          url: `/adminpos/get_all_client?search=${search}&id=${id}&type=${type}&page=${page}&pageSize=${pageSize}`,
+          url: `/adminpos/get_all_client?search=${encodeURIComponent(search)}&id=${id}&type=${type}&page=${page}&pageSize=${pageSize}`,
           method: "GET",
         };
       },
@@ -120,7 +120,7 @@ export const adminApi = createApi({
     getBranchList: builder.query({
       query: ({ search, id, type, page, pageSize }) => {
         return {
-          url: `/adminpos/get_branch?search=${search}&id=${id}&type=${type}&page=${page}&pageSize=${pageSize}`,
+          url: `/adminpos/get_branch?search=${encodeURIComponent(search)}&id=${id}&type=${type}&page=${page}&pageSize=${pageSize}`,
           method: "GET",
         };
       },
@@ -139,9 +139,10 @@ export const adminApi = createApi({
     }),
     ///api/adminpos/get_all_branch
     getAllBranch: builder.query({
-      query: ({ cid }) => {
+      // own: only the branches this user manages, not all of the company
+      query: ({ cid, own }) => {
         return {
-          url: `/adminpos/get_all_branch?cid=${cid}`,
+          url: `/adminpos/get_all_branch?cid=${cid}${own ? "&own=1" : ""}`,
           method: "GET",
         };
       },
@@ -162,7 +163,7 @@ export const adminApi = createApi({
     getTerminal: builder.query({
       query: ({ search, id, bid, page, pageSize }) => {
         return {
-          url: `/adminpos/get_terminal?search=${search}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
+          url: `/adminpos/get_terminal?search=${encodeURIComponent(search)}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
           method: "GET",
         };
       },
@@ -204,7 +205,7 @@ export const adminApi = createApi({
     getUsers: builder.query({
       query: ({ search, id, bid, page, pageSize }) => {
         return {
-          url: `/adminpos/get_users?search=${search}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
+          url: `/adminpos/get_users?search=${encodeURIComponent(search)}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
           method: "GET",
         };
       },
@@ -225,7 +226,7 @@ export const adminApi = createApi({
     getCategories: builder.query({
       query: ({ search, id, page, pageSize }) => {
         return {
-          url: `/adminpos/get_categories?search=${search}&id=${id}&page=${page}&pageSize=${pageSize}`,
+          url: `/adminpos/get_categories?search=${encodeURIComponent(search)}&id=${id}&page=${page}&pageSize=${pageSize}`,
           method: "GET",
         };
       },
@@ -276,9 +277,9 @@ export const adminApi = createApi({
     }),
     ///api/adminpos/get_products
     getProducts: builder.query({
-      query: ({ id, page, search }) => {
+      query: ({ id, page, pageSize, search }) => {
         return {
-          url: `/adminpos/get_products?id=${id}&page=${page}&search=${search}`,
+          url: `/adminpos/get_products?id=${id}&page=${page}&pageSize=${pageSize}&search=${encodeURIComponent(search)}`,
           method: "GET",
         };
       },
@@ -341,7 +342,7 @@ export const adminApi = createApi({
     getBranchUsers: builder.query({
       query: ({ search, id, bid, page, pageSize }) => {
         return {
-          url: `/adminpos/get_branch_users?search=${search}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
+          url: `/adminpos/get_branch_users?search=${encodeURIComponent(search)}&id=${id}&page=${page}&pageSize=${pageSize}&bid=${bid}`,
           method: "GET",
         };
       },
@@ -371,9 +372,9 @@ export const adminApi = createApi({
     }),
     ///api/adminpos/get_products_comp
     getProductsComp: builder.query({
-      query: ({ id }) => {
+      query: ({ id, page, pageSize, search }) => {
         return {
-          url: `/adminpos/get_products_comp?id=${id}`,
+          url: `/adminpos/get_products_comp?id=${id}&page=${page}&pageSize=${pageSize}&search=${encodeURIComponent(search)}`,
           method: "GET",
         };
       },

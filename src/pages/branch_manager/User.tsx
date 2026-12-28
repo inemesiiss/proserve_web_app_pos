@@ -101,9 +101,15 @@ function BMUser() {
         account: getClientDropdown?.data?.data.find(
           (item1: any) => String(item1.id) === String(item.client),
         )?.name,
-        branch: getBranchDropdown?.data?.data.find(
-          (item1: any) => String(item1.id) === String(item.branch),
-        )?.name,
+        branch: (item.branches ?? [item.branch])
+          .map(
+            (id: number) =>
+              getBranchDropdown?.data?.data.find(
+                (item1: any) => String(item1.id) === String(id),
+              )?.name,
+          )
+          .filter(Boolean)
+          .join(", "),
         profile:
           String(item.profile) === "2"
             ? "Branch"
@@ -137,7 +143,13 @@ function BMUser() {
         setCount(getUsers.data.count);
       }, 300);
     }
-  }, [getUsers.isSuccess, getUsers.data]);
+  }, [
+    getUsers.isSuccess,
+    getUsers.data,
+    getClientDropdown.data,
+    getBranchDropdown.data,
+    getProfiles.data,
+  ]);
 
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-900">

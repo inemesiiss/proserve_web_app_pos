@@ -45,6 +45,7 @@ interface ProductFormData {
   cost: string;
   p_type: string;
   has_variance: string;
+  is_active: string;
   image: string | File;
   prod_code: string;
 }
@@ -73,6 +74,7 @@ export default function AddProductModal({
     cost: "",
     p_type: "1",
     has_variance: "1",
+    is_active: "1",
     image: "",
     prod_code: "",
   };
@@ -148,7 +150,7 @@ export default function AddProductModal({
           branch: Array.isArray(data.branch)
             ? data.branch
             : typeof data.branch === "string"
-              ? data.branch.split(",").map(Number)
+              ? data.branch.split(",").filter(Boolean).map(Number)
               : [],
           prod_categ: data.prod_categ,
           prod_name: data.prod_name,
@@ -159,6 +161,7 @@ export default function AddProductModal({
           cost: data.cost,
           p_type: data.p_type,
           has_variance: data.has_variance === false ? String(1) : String(2),
+          is_active: data.is_active === false ? "2" : "1",
           image: data.image,
           prod_code: data.prod_code,
         });
@@ -169,6 +172,10 @@ export default function AddProductModal({
   const [addProduct] = useAddClientProductMutation();
   const [upProduct] = useUpClientProductMutation();
   const submitProduct = async () => {
+    if (!formData.branch.length) {
+      toast.error("Please choose at least one branch.");
+      return;
+    }
     if (type === 1) {
       if (formData.prod_name !== "") {
         if (formData.prod_categ === 0) {
@@ -358,9 +365,7 @@ export default function AddProductModal({
                   <div className="grid max-w-md items-center gap-1 ">
                     <Label htmlFor="date">Vatable</Label>
                     <Select
-                      value={
-                        type === 1 ? String(formData.tax) : String(data.tax)
-                      }
+                      value={String(formData.tax)}
                       onValueChange={(value) => handleChange("tax", value)}
                     >
                       <SelectTrigger className="bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100">
@@ -435,6 +440,31 @@ export default function AddProductModal({
                       </SelectContent>
                     </Select>
                   </div>
+
+                  {type === 2 && (
+                    <div className="grid max-w-md items-center gap-1 ">
+                      <Label htmlFor="product-active">Active</Label>
+                      <Select
+                        value={formData.is_active}
+                        onValueChange={(value) =>
+                          handleChange("is_active", value)
+                        }
+                      >
+                        <SelectTrigger
+                          id="product-active"
+                          className="bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="1">Yes</SelectItem>
+                          <SelectItem value="2">
+                            No, not sold in any branch
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
 
                   <div className="flex flex-col max-w-md gap-1 ">
                     <Label htmlFor="date">Product Image</Label>

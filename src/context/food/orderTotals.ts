@@ -132,6 +132,7 @@ export function calcOrder(
   let vatableSales = 0;
   let vatAmount = 0;
   let vatExemptSales = 0;
+  const linePaid: number[] = [];
   for (const line of lines) {
     const share = priceLeft
       ? round2((discountLeft * line.net) / priceLeft)
@@ -139,6 +140,7 @@ export function calcOrder(
     priceLeft = round2(priceLeft - line.net);
     discountLeft = round2(discountLeft - share);
     const paid = round2(line.net - share);
+    linePaid.push(paid);
     if (line.exempt || !line.vatable) {
       vatExemptSales += line.exempt ? round2(line.withoutVat) : paid;
       continue;
@@ -162,6 +164,8 @@ export function calcOrder(
     vatableSales: round2(vatableSales),
     vatAmount: round2(vatAmount),
     vatExemptSales: round2(vatExemptSales),
+    /** What is paid for each item that was not removed, in order */
+    linePaid,
   };
 }
 

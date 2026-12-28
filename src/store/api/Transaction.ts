@@ -36,6 +36,8 @@ export interface SalePayload {
   /** Invoice number printed when the sale was made offline */
   clientInvoice?: string;
   soldAt?: string;
+  /** What the clock of this terminal says when it is sent */
+  sentAt?: string;
   branchId?: number;
   purchase: {
     cashierId: number;
@@ -81,6 +83,15 @@ export interface SalePayload {
 
 /** A sale must not hang on a bad connection: it is stored locally instead */
 const SALE_TIMEOUT_MS = 10_000;
+const SHIFT_TIMEOUT_MS = 15_000;
+
+/** For something that may have happened earlier, without a connection */
+interface FromTerminal {
+  /** Unique id: the server records the same one only once */
+  clientRef?: string;
+  at?: string;
+  sentAt?: string;
+}
 
 /**
  * Categorizes a product based on p_type and compositions
@@ -270,27 +281,15 @@ export const transactionApi = createApi({
      * Creates initial cash fund breakdown for cashier time record
      */
     createCashFund: builder.mutation<
-      { success: boolean; message?: string },
-      {
-        userId: number;
-        img: string;
-        thousand: number;
-        fiveHundred: number;
-        twoHundred: number;
-        oneHundred: number;
-        fifty: number;
-        twenty: number;
-        twentyCoins: number;
-        tenCoins: number;
-        fiveCoins: number;
-        oneCoins: number;
-        centavos: number;
-      }
+      { success: boolean; data?: unknown; message?: string },
+      // and how many of each bill and coin (DenominationCount)
+      FromTerminal & { userId: number; branchId: number; img?: string }
     >({
       query: (payload) => ({
         url: `/transactions/cashier/create_cash_fund/`,
         method: "POST",
         body: payload,
+        timeout: SHIFT_TIMEOUT_MS,
       }),
     }),
 
@@ -302,12 +301,13 @@ export const transactionApi = createApi({
      */
     createTimeRecord: builder.mutation<
       { success: boolean; data?: any; message?: string },
-      {
+      FromTerminal & {
         branchId: number;
         userId: number;
         types: 1 | 2 | 3 | 4; // 1=IN, 2=OUT, 3=BREAK, 4=BACK_FROM_BREAK
         bHours?: number; // break duration in minutes (for break type)
         breakId?: number; // ID of the break record to update (for type 4)
+        breakRef?: string; // or the clientRef it was started with
         img?: string; // base64 image data for break photo
       }
     >({
@@ -315,6 +315,7 @@ export const transactionApi = createApi({
         url: `/transactions/cashier/create_time_record/`,
         method: "POST",
         body: payload,
+        timeout: SHIFT_TIMEOUT_MS,
       }),
     }),
 
@@ -330,6 +331,7 @@ export const transactionApi = createApi({
       query: ({ branchId, cashierId }) => ({
         url: `/transactions/cashier/get_eod_details?branchId=${branchId}&cashierId=${cashierId}`,
         method: "GET",
+        timeout: SHIFT_TIMEOUT_MS,
       }),
     }),
 
@@ -340,12 +342,13 @@ export const transactionApi = createApi({
      */
     confirmEod: builder.mutation<
       ConfirmEodResponse,
-      { branchId: number; cashierId: number }
+      FromTerminal & { branchId: number; cashierId: number }
     >({
       query: (payload) => ({
         url: `/transactions/cashier/confirm_eod/`,
         method: "POST",
         body: payload,
+        timeout: 30_000,
       }),
     }),
   }),
@@ -373,6 +376,13 @@ export interface EodDetailsResponse {
     /** Cash given back for sales of earlier shifts */
     cash_refunds?: number;
     product_breakdown: EodProductBreakdown[];
+    /** For End of Day without a connection. Not sent by older servers. */
+    on_shift?: boolean;
+    tracking_num?: string | null;
+    total_cash?: number;
+    total_gcash?: number;
+    total_maya?: number;
+    purchases?: EodPurchase[];
   };
   message?: string;
 }
@@ -414,9 +424,5 @@ export const {
   useGetBranchProductsQuery,
   useGetCategoriesQuery,
   useCreateCashierTransactionMutation,
-  useCreateCashFundMutation,
-  useCreateTimeRecordMutation,
-  useGetEodDetailsQuery,
-  useLazyGetEodDetailsQuery,
   useConfirmEodMutation,
 } = transactionApi;

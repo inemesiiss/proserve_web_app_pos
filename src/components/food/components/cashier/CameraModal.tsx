@@ -16,7 +16,12 @@ interface CameraModalProps {
     color: "blue" | "green" | "red" | "purple";
   };
   confirmButtonText?: string;
+  /** When the camera does not work, go on with an empty photo */
+  allowWithoutPhoto?: boolean;
 }
+
+/** Wide enough to recognise a face, small enough to keep and send later */
+const PHOTO_WIDTH = 640;
 
 export default function CameraModal({
   isOpen,
@@ -26,10 +31,13 @@ export default function CameraModal({
   description,
   badge,
   confirmButtonText = "Confirm & Continue",
+  allowWithoutPhoto = false,
 }: CameraModalProps) {
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [showPermission, setShowPermission] = useState(false);
+  const [cameraError, setCameraError] = useState(false);
+  const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -41,27 +49,30 @@ export default function CameraModal({
   };
 
   useEffect(() => {
-    if (isOpen && !capturedImage) {
+    if (isOpen) {
+      setCameraError(false);
       setShowPermission(true);
     }
+    return stopCamera;
+  }, [isOpen]);
 
-    return () => {
-      stopCamera();
-    };
-  }, [isOpen, capturedImage]);
+  // The video is only on the screen after the permission window closed
+  useEffect(() => {
+    if (videoRef.current && stream) videoRef.current.srcObject = stream;
+  }, [stream, showPermission, capturedImage]);
 
   const startCamera = async () => {
+    stopCamera();
+    setCameraError(false);
     try {
       const mediaStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: 1280, height: 720 },
       });
+      streamRef.current = mediaStream;
       setStream(mediaStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
     } catch (error) {
       console.error("Error accessing camera:", error);
-      alert("Unable to access camera. Please check permissions.");
+      setCameraError(true);
     }
   };
 
@@ -76,10 +87,9 @@ export default function CameraModal({
   };
 
   const stopCamera = () => {
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-      setStream(null);
-    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
   };
 
   const capturePhoto = () => {
@@ -88,11 +98,13 @@ export default function CameraModal({
       const canvas = canvasRef.current;
       const context = canvas.getContext("2d");
 
-      if (context) {
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+      // Without a width the camera has no picture yet
+      if (context && video.videoWidth) {
+        const scale = Math.min(1, PHOTO_WIDTH / video.videoWidth);
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const imageData = canvas.toDataURL("image/png");
+        const imageData = canvas.toDataURL("image/jpeg", 0.8);
         setCapturedImage(imageData);
         stopCamera();
       }
@@ -110,6 +122,11 @@ export default function CameraModal({
       setCapturedImage(null);
       onClose();
     }
+  };
+
+  const handleWithoutPhoto = () => {
+    onCapture("");
+    onClose();
   };
 
   const handleClose = () => {
@@ -191,6 +208,21 @@ export default function CameraModal({
                     />
                   )}
 
+                  {cameraError && (
+                    <div
+                      role="alert"
+                      className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-gray-900 p-6 text-center text-white"
+                    >
+                      <p className="text-lg font-semibold">
+                        The camera does not work
+                      </p>
+                      <p className="mt-1 text-sm text-gray-300">
+                        Check that it is connected, allowed for this app, and
+                        not used by another one.
+                      </p>
+                    </div>
+                  )}
+
                   {/* Overlay Grid */}
                   <div className="absolute inset-0 pointer-events-none">
                     <div className="w-full h-full border-2 border-white/20 grid grid-cols-3 grid-rows-3">
@@ -216,9 +248,29 @@ export default function CameraModal({
 
               {/* Footer */}
               <div className="border-t border-gray-200 px-6 py-6 bg-gray-50 flex items-center justify-center gap-3">
-                {!capturedImage ? (
+                {cameraError ? (
+                  <>
+                    <Button
+                      onClick={startCamera}
+                      variant="outline"
+                      className="px-6 py-2"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                      Try Again
+                    </Button>
+                    {allowWithoutPhoto && (
+                      <Button
+                        onClick={handleWithoutPhoto}
+                        className="px-6 py-2 bg-gray-800 text-white hover:bg-gray-900"
+                      >
+                        Continue Without Photo
+                      </Button>
+                    )}
+                  </>
+                ) : !capturedImage ? (
                   <Button
                     onClick={capturePhoto}
+                    disabled={!stream}
                     className={`px-8 py-3 text-white rounded-full flex items-center gap-2 text-lg font-semibold ${
                       badge.color === "blue"
                         ? "bg-blue-600 hover:bg-blue-700"

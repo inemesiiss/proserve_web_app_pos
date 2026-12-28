@@ -301,6 +301,8 @@ export const reportsApi = createApi({
         purchase?: string | number;
         purchase_items?: number[];
         reason?: string;
+        /** The items go back on the shelf */
+        restock?: boolean;
         managerId?: number;
         passCode?: string;
         /** Open shift the cash comes from, null when not from a drawer */

@@ -1,6 +1,14 @@
-import { Route } from "react-router-dom";
+import type { ReactNode } from "react";
+import { Navigate, Route } from "react-router-dom";
+import AdminGate from "@/components/AdminGate";
 import AdminLayout from "@/components/admin/layout";
 import { ReportsLayout } from "@/pages/branch_manager/reports/ReportsLayout";
+import {
+  AREA_MANAGER,
+  CLIENT_ADMIN,
+  MANAGER,
+  SUPER_ADMIN,
+} from "@/utils/roles";
 
 // Branch Manager Pages
 import BMDashboard from "@/pages/branch_manager/Dashboard";
@@ -9,7 +17,6 @@ import BMBranch from "@/pages/branch_manager/Branch";
 import BMProduct from "@/pages/branch_manager/Product";
 import BMTerminal from "@/pages/branch_manager/Terminal";
 import BMUser from "@/pages/branch_manager/User";
-import BMSettings from "@/pages/branch_manager/Settings";
 
 // Branch Manager Reports
 import BMReportTransaction from "@/pages/branch_manager/reports/Transaction";
@@ -19,137 +26,61 @@ import BMSalesReport from "@/pages/branch_manager/reports/SalesReport";
 import BMCategory from "@/pages/branch_manager/Category";
 import BMComposition from "@/pages/branch_manager/Composition";
 import BMUserAccess from "@/pages/branch_manager/UserAccess";
-import DashboardSales from "@/pages/branch_manager/DashboardSales";
+import BMStock from "@/pages/branch_manager/inventory/Stock";
+import BMRecipes from "@/pages/branch_manager/inventory/Recipes";
+import BMStockReport from "@/pages/branch_manager/inventory/StockReport";
 
 interface BMRoutesProps {
   setLoggedIn?: (v: boolean) => void;
 }
 
+const SUPER = [SUPER_ADMIN];
+const ADMINS = [CLIENT_ADMIN, SUPER_ADMIN];
+const MANAGERS = [MANAGER, AREA_MANAGER, ...ADMINS];
+
 export const getBMRoutes = ({ setLoggedIn }: BMRoutesProps) => {
-  const role = Number(localStorage.getItem("role"));
+  const page = (path: string, element: ReactNode, roles: number[]) => (
+    <Route
+      path={path}
+      element={
+        <AdminGate roles={roles}>
+          <AdminLayout setLoggedIn={setLoggedIn}>{element}</AdminLayout>
+        </AdminGate>
+      }
+    />
+  );
+  const report = (path: string, element: ReactNode, roles?: number[]) => (
+    <Route
+      path={path}
+      element={
+        <AdminGate roles={roles}>
+          <ReportsLayout>{element}</ReportsLayout>
+        </AdminGate>
+      }
+    />
+  );
   return (
     <>
-      <Route
-        path="/bm/dashboard"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMDashboard />
-          </AdminLayout>
-        }
-      />
-      {role === 4 && (
-        <Route
-          path="/bm/accounts"
-          element={
-            <AdminLayout setLoggedIn={setLoggedIn}>
-              <BMAccounts />
-            </AdminLayout>
-          }
-        />
-      )}
-      <Route
-        path="/bm/branch"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMBranch />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/product/product"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMProduct />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/product/composition"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMComposition />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/product/category"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMCategory />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/terminal"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMTerminal />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/users/manager"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMUser />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/users/user"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMUserAccess />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/settings"
-        element={
-          <AdminLayout setLoggedIn={setLoggedIn}>
-            <BMSettings />
-          </AdminLayout>
-        }
-      />
-      <Route
-        path="/bm/reports/sales"
-        element={
-          <ReportsLayout>
-            <BMSalesReport />
-          </ReportsLayout>
-        }
-      />
-      <Route
-        path="/bm/reports/transaction"
-        element={
-          <ReportsLayout>
-            <BMReportTransaction />
-          </ReportsLayout>
-        }
-      />
-      <Route
-        path="/bm/reports/product"
-        element={
-          <ReportsLayout>
-            <BMProductMixReport />
-          </ReportsLayout>
-        }
-      />
-      <Route
-        path="/bm/reports/attendance"
-        element={
-          <ReportsLayout>
-            <BMAttendanceReport />
-          </ReportsLayout>
-        }
-      />
+      {report("/bm/dashboard", <BMDashboard />)}
+      {page("/bm/accounts", <BMAccounts />, SUPER)}
+      {page("/bm/branch", <BMBranch />, MANAGERS)}
+      {page("/bm/product/product", <BMProduct />, MANAGERS)}
+      {page("/bm/product/composition", <BMComposition />, MANAGERS)}
+      {page("/bm/product/category", <BMCategory />, MANAGERS)}
+      {page("/bm/terminal", <BMTerminal />, MANAGERS)}
+      {page("/bm/users/manager", <BMUser />, ADMINS)}
+      {page("/bm/users/user", <BMUserAccess />, MANAGERS)}
+      {report("/bm/reports/sales", <BMSalesReport />)}
+      {report("/bm/reports/transaction", <BMReportTransaction />)}
+      {report("/bm/reports/product", <BMProductMixReport />)}
+      {report("/bm/reports/attendance", <BMAttendanceReport />)}
+      {report("/bm/inventory/stock", <BMStock />, MANAGERS)}
+      {report("/bm/inventory/recipes", <BMRecipes />, MANAGERS)}
+      {report("/bm/inventory/report", <BMStockReport />, MANAGERS)}
+      {/* The address it had before */}
       <Route
         path="/bm/dashboard-sales"
-        element={
-          <ReportsLayout>
-            <DashboardSales />
-          </ReportsLayout>
-        }
+        element={<Navigate to="/bm/dashboard" replace />}
       />
     </>
   );

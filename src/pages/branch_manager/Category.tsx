@@ -1,3 +1,5 @@
+import DownloadCsv from "@/components/admin/table/DownloadCsv";
+import { adminApi } from "@/store/api/Admin";
 import { useEffect, useState } from "react";
 import { SideBar } from "@/components/admin/SideBar";
 import DataTable from "@/components/admin/table/Tables";
@@ -25,6 +27,9 @@ const productColumns = [
   { key: "status", label: "Status" },
   { key: "edit", label: "EDIT" },
 ];
+
+const nameOf = (list: { data?: { data?: IdName[] } }, id: number) =>
+  list.data?.data?.find((x) => String(x.id) === String(id))?.name;
 
 function BMCategory() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -78,10 +83,6 @@ function BMCategory() {
     setCurrentPage(1);
   };
 
-  const handleDownloadCSV = () => {
-    console.log("Download CSV clicked");
-  };
-
   const handleSubmitProduct = () => {
     // console.log("New branch data:", data);
     // Add your API call here to save the branch
@@ -103,7 +104,7 @@ function BMCategory() {
         ...item,
         client: getClientDropdown?.data?.data.find(
           (item1: any) => item1.id === item.client,
-        ).name,
+        )?.name,
         status: (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -129,7 +130,11 @@ function BMCategory() {
       setTotalPages(Math.ceil(getCategory?.data?.count / pageSize));
       setCount(getCategory.data.count);
     }
-  }, [getCategory.isSuccess, getCategory.data]);
+  }, [
+    getCategory.isSuccess,
+    getCategory.data,
+    getClientDropdown.data,
+  ]);
 
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -173,12 +178,16 @@ function BMCategory() {
                 Go
               </Button>
 
-              <Button
-                className="bg-blue-500 hover:bg-blue-600 text-white"
-                onClick={handleDownloadCSV}
-              >
-                Download CSV
-              </Button>
+              <DownloadCsv
+                name="categories"
+                source={adminApi.endpoints.getCategories}
+                filters={{ search: searchQuery, id: client1 }}
+                columns={[
+              ["Client Name", (r) => nameOf(getClientDropdown, r.client)],
+              ["Name", (r) => r.name],
+              ["Active", (r) => (r.status === 1 ? "Yes" : "No")],
+                ]}
+              />
             </div>
 
             <Search

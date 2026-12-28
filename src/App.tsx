@@ -17,6 +17,7 @@ import { useAuth } from "@/context/AuthProvider";
 import LoadingOverlay from "./components/reusables/transition-loader";
 import { Toaster } from "./components/ui/sonner";
 import { SessionExpiryListener } from "./components/reusables/SessionExpiryListener";
+import { homePage } from "./utils/roles";
 import AccountActivation from "./pages/branch_manager/AccountActivation";
 
 export default function App() {
@@ -55,7 +56,7 @@ export default function App() {
 
                   <Route
                     path="*"
-                    element={<Navigate to="/bm/dashboard" replace />}
+                    element={<Navigate to={homePage()} replace />}
                   />
                 </>
               )}

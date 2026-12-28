@@ -89,6 +89,7 @@ export default function TransactionDetailsModal({
   const [selectedItems, setSelectedItems] = useState<number[]>([]);
   const [showRefundConfirm, setShowRefundConfirm] = useState(false);
   const [reason, setReason] = useState("");
+  const [restock, setRestock] = useState(false);
   const [showPin, setShowPin] = useState(false);
   // Terminals are signed in as the branch manager, so that login alone does
   // not show who gives the money back
@@ -154,6 +155,7 @@ export default function TransactionDetailsModal({
         // Always the items that were shown, never more
         purchase_items: selectedItems,
         reason: reason.trim(),
+        restock,
         managerId,
         passCode,
         ...(refundFrom?.needed
@@ -171,6 +173,7 @@ export default function TransactionDetailsModal({
       setShowRefundConfirm(false);
       setSelectedItems([]);
       setReason("");
+      setRestock(false);
       setChosenDrawer("");
       onClose();
     } catch (error) {
@@ -585,6 +588,17 @@ export default function TransactionDetailsModal({
                   </div>
                 )}
 
+                {selectedItems.length > 0 && (
+                  <label className="mb-3 flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4"
+                      checked={restock}
+                      onChange={(e) => setRestock(e.target.checked)}
+                    />
+                    The items go back on the shelf (adds them to the stock)
+                  </label>
+                )}
                 {selectedItems.length > 0 && refundFrom?.needed && (
                   <label className="flex items-center gap-3 text-sm">
                     <span className="font-medium">

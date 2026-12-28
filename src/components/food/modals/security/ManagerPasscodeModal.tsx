@@ -29,6 +29,7 @@ import {
   savePinUsers,
   verifyPinOffline,
 } from "@/services/offlinePin";
+import { saveManagerToken } from "@/services/managerAccess";
 
 // Manager session storage keys
 const MANAGER_SESSION_KEY = "manager_session";
@@ -192,14 +193,24 @@ export default function ManagerPasscodeModal({
       const { userId } = selectedUserData; // Use userId field for verification
       let result: VerifiedUser;
       try {
-        result = await verifyPasscode({
+        const { managerToken, ...verified } = await verifyPasscode({
           branchId,
           userId,
           passCode: pin,
         }).unwrap();
+        result = verified;
         rememberPin(branchId, userId, pin, result).catch(console.error);
+        if (startSession) {
+          if (!managerToken) {
+            throw new Error("Only a manager can open this.");
+          }
+          saveManagerToken(managerToken);
+        }
       } catch (err) {
         if (!isConnectionError(err)) throw err;
+        if (startSession) {
+          throw new Error("Reports and settings need a connection.");
+        }
         result = await verifyPinOffline(branchId, userId, pin);
       }
 

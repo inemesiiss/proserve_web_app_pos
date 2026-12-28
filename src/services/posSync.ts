@@ -7,6 +7,9 @@
  *
  * Sales: every sale is written to this terminal first, then sent. Each has its
  * own id (clientRef), so sending it again never records it twice.
+ *
+ * Cash fund, breaks and End of Day wait in the same line (shiftEvents), so the
+ * server gets a day that was offline in the order it happened.
  */
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -20,6 +23,9 @@ import {
 import { formatCurrency } from "@/function/reusables/reuseables";
 import type { CategorizedProduct, ProductCategory } from "@/types/transaction";
 import type { BranchDiscount } from "@/store/api/Discounts";
+import { stockApi, type StockLeft } from "@/store/api/Stock";
+import { takeFrom } from "./stockLeft";
+import { currentCashierId } from "@/utils/cashierSession";
 import { kvGet, kvSet } from "./localDb";
 import {
   deviceId,
@@ -33,9 +39,23 @@ import {
   setTransactionStatus,
   type OfflineTransaction,
 } from "./offlineTransactionService";
+import {
+  loadShiftEvents,
+  refuseShiftEvent,
+  removeShiftEvent,
+  saveShiftEvent,
+  type ShiftEvent,
+} from "./shiftEvents";
+import {
+  addShiftSale,
+  refreshShift,
+  updateShiftSale,
+  type SaleFigures,
+} from "./shiftReport";
 
 const POLL_MS = 60_000;
 const RETRY_FAILED_MS = 10 * 60_000;
+const SEND_WAIT_MS = 12_000; // then the cashier goes on, it is saved anyway
 
 export interface CatalogProduct extends CategorizedProduct {
   barcode: string | null;
@@ -62,6 +82,11 @@ export interface UnsentSale {
   needsReview: boolean;
 }
 
+export type UnsentEvent = Pick<
+  ShiftEvent,
+  "ref" | "kind" | "at" | "cashierName" | "error"
+>;
+
 interface PosState {
   catalog: Catalog | null;
   online: boolean | null; // null until the first answer
@@ -69,6 +94,9 @@ interface PosState {
   refreshing: boolean;
   catalogError: string | null;
   unsent: UnsentSale[];
+  unsentEvents: UnsentEvent[];
+  /** Only products that are counted in this branch */
+  stock: StockLeft;
 }
 
 let state: PosState = {
@@ -78,6 +106,8 @@ let state: PosState = {
   refreshing: false,
   catalogError: null,
   unsent: [],
+  unsentEvents: [],
+  stock: {},
 };
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => {
@@ -233,6 +263,40 @@ export function refreshCatalog(): Promise<boolean> {
   return refreshJob;
 }
 
+// ─── Stock ───
+
+const stockKey = (branchId: number) => `stock:${branchId}`;
+
+async function setStock(branchId: number, stock: StockLeft) {
+  if (branchId !== branch) return;
+  set({ stock });
+  await kvSet(stockKey(branchId), stock);
+}
+
+/** Only for warnings, so a failure keeps the numbers it has. */
+async function refreshStock(branchId: number): Promise<void> {
+  try {
+    let stock = await store
+      .dispatch(
+        stockApi.endpoints.getStockLeft.initiate(branchId, {
+          forceRefetch: true,
+          subscribe: false,
+        }),
+      )
+      .unwrap();
+    // The server does not know about these yet
+    for (const row of await getUnsentTransactions()) {
+      const sale = parsePayload(row);
+      if (sale.clientRef && sale.branchId === branchId && sale.items) {
+        stock = takeFrom(stock, sale.items);
+      }
+    }
+    await setStock(branchId, stock);
+  } catch (err) {
+    console.error("Stock could not be refreshed:", err);
+  }
+}
+
 /** Same rules as the server search: product name or barcode. */
 export function filterProducts(
   products: CatalogProduct[],
@@ -301,43 +365,158 @@ async function loadUnsent(): Promise<OfflineTransaction[]> {
   return rows;
 }
 
+async function loadUnsentEvents(): Promise<ShiftEvent[]> {
+  const events = await loadShiftEvents();
+  set({
+    unsentEvents: events.map(({ ref, kind, at, cashierName, error }) => ({
+      ref,
+      kind,
+      at,
+      cashierName,
+      error,
+    })),
+  });
+  return events;
+}
+
 /** Sends one stored sale. Throws when there is no usable connection. */
 async function sendStored(row: OfflineTransaction): Promise<void> {
+  const payload = parsePayload(row) as SalePayload;
   try {
-    await store
+    const { invoiceNum } = await store
       .dispatch(
-        transactionApi.endpoints.syncOfflineTransaction.initiate(
-          parsePayload(row) as SalePayload,
-        ),
+        transactionApi.endpoints.syncOfflineTransaction.initiate({
+          ...payload,
+          sentAt: new Date().toISOString(),
+        }),
       )
       .unwrap();
     await setTransactionStatus(row.id, "synced");
+    await updateShiftSale(payload, "synced", invoiceNum).catch(console.error);
   } catch (err) {
     if (isConnectionError(err) || (err as ApiError)?.status === 401) throw err;
     await setTransactionStatus(row.id, "failed", errorText(err));
   }
 }
 
+function postEvent(e: ShiftEvent) {
+  const api = transactionApi.endpoints;
+  const { branchId, userId } = e;
+  const body = {
+    ...e.body,
+    branchId,
+    userId,
+    clientRef: e.ref,
+    at: e.at,
+    sentAt: new Date().toISOString(),
+  };
+  switch (e.kind) {
+    case "open":
+      return store.dispatch(api.createCashFund.initiate(body)).unwrap();
+    case "break_start":
+      return store
+        .dispatch(api.createTimeRecord.initiate({ ...body, types: 3 }))
+        .unwrap();
+    case "break_end":
+      return store
+        .dispatch(api.createTimeRecord.initiate({ ...body, types: 4 }))
+        .unwrap();
+    case "close":
+      return store
+        .dispatch(api.confirmEod.initiate({ ...body, cashierId: userId }))
+        .unwrap();
+  }
+}
+
+/** Sends one shift event. Throws when there is no usable connection. */
+async function sendEvent(e: ShiftEvent): Promise<boolean> {
+  try {
+    const res = await postEvent(e);
+    await removeShiftEvent(e.ref);
+    const recorded = (res.data as { total_sales?: number } | undefined)
+      ?.total_sales;
+    if (
+      e.printedTotal !== undefined &&
+      recorded !== undefined &&
+      Math.abs(recorded - e.printedTotal) >= 0.01
+    ) {
+      toast.warning(`End of Day of ${e.cashierName} differs`, {
+        description: `The offline report says ${formatCurrency(e.printedTotal)}, the server has ${formatCurrency(recorded)}. A refund or a sale on another terminal can cause this. The sales report on the server is the right one.`,
+        duration: Infinity,
+        closeButton: true,
+      });
+    }
+    return true;
+  } catch (err) {
+    if (isConnectionError(err) || (err as ApiError)?.status === 401) throw err;
+    await refuseShiftEvent(e.ref, errorText(err));
+    return false;
+  }
+}
+
 async function doSync(everything: boolean): Promise<void> {
   const rows = await loadUnsent();
+  const events = await loadUnsentEvents();
   // An older API has no protection against duplicates, and also no
   // get_catalog. Without a catalog answer nothing is sent.
-  if (rows.length === 0 || !state.online) return;
+  if ((rows.length === 0 && events.length === 0) || !state.online) return;
   const retryFailed =
     everything || Date.now() - lastFailedRetry > RETRY_FAILED_MS;
   if (retryFailed) lastFailedRetry = Date.now();
+  // In the order it happened: a sale belongs on the report before its End of
+  // Day, and a cash fund comes before the End of Day of that shift.
+  const line = [
+    ...rows.map((row) => ({ at: parsePayload(row).soldAt ?? "", row })),
+    ...events.map((event) => ({ at: event.at, event })),
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const notOpened = new Set<number>(); // the server refused the cash fund
   try {
-    for (const row of rows) {
-      const ref = parsePayload(row).clientRef;
-      if (!ref || sending.has(ref)) continue;
-      if (row.status === "failed" && !retryFailed) continue;
-      await sendStored(row);
+    for (const next of line) {
+      if ("row" in next) {
+        const ref = parsePayload(next.row).clientRef;
+        if (!ref) continue;
+        if (sending.has(ref)) break; // the checkout is still busy with it
+        if (next.row.status === "failed" && !retryFailed) continue;
+        await sendStored(next.row);
+        continue;
+      }
+      const { event } = next;
+      if (notOpened.has(event.userId)) continue;
+      const sent =
+        event.error && !retryFailed ? false : await sendEvent(event);
+      if (!sent && event.kind === "open") notOpened.add(event.userId);
     }
   } catch (err) {
     if (isConnectionError(err)) set({ online: false });
   } finally {
     await loadUnsent();
+    await loadUnsentEvents();
   }
+}
+
+/** Keep a shift event on this terminal, to be sent. */
+export async function queueShiftEvent(event: ShiftEvent): Promise<void> {
+  await saveShiftEvent(event);
+  await loadUnsentEvents();
+}
+
+/**
+ * Try to send a queued event now. Resolves with the reason when the server
+ * refused it, and with null when it was sent or waits for a connection.
+ */
+export async function sendShiftEvent(ref: string): Promise<string | null> {
+  const mine = async () => (await loadShiftEvents()).find((e) => e.ref === ref);
+  const send = async () => {
+    await syncSales();
+    // A sync that was already running did not have it yet
+    const e = await mine();
+    if (e && !e.error && state.online) await syncSales();
+  };
+  await Promise.race([
+    send(),
+    new Promise((resolve) => setTimeout(resolve, SEND_WAIT_MS)),
+  ]);
+  return (await mine())?.error ?? null;
 }
 
 /**
@@ -358,7 +537,11 @@ export async function unsentSales() {
 export function syncSales(everything = false): Promise<void> {
   syncJob ??= doSync(everything)
     .catch((e) => console.error("Sales sync failed:", e))
-    .finally(() => (syncJob = null));
+    .finally(() => {
+      syncJob = null;
+      // Not part of the job: End of Day waits for it, and not for this
+      if (state.online && branch) void refreshStock(branch);
+    });
   return syncJob;
 }
 
@@ -399,6 +582,7 @@ export interface SaleResult {
  */
 export async function recordSale(
   sale: Pick<SalePayload, "purchase" | "items">,
+  figures: SaleFigures,
 ): Promise<SaleResult> {
   const clientRef = crypto.randomUUID();
   const soldAt = new Date().toISOString();
@@ -425,6 +609,12 @@ export async function recordSale(
       console.error("Sale could not be saved on this device:", err);
     }
 
+    await addShiftSale(payload, figures).catch(console.error);
+    const before = state.stock;
+    await setStock(branchId, takeFrom(before, payload.items)).catch(
+      console.error,
+    );
+
     // Known to be offline: do not make the customer wait for a timeout.
     if (state.online !== false || id === null) {
       try {
@@ -436,6 +626,11 @@ export async function recordSale(
         if (id !== null) {
           await setTransactionStatus(id, "synced").catch(console.error);
         }
+        await updateShiftSale(payload, "synced", res.invoiceNum).catch(
+          console.error,
+        );
+        // Ingredients are shared, so other products can be low now too
+        void refreshStock(branchId);
         return {
           invoiceNum: res.invoiceNum || payload.clientInvoice!,
           orderNum: res.orderNum || "",
@@ -449,6 +644,9 @@ export async function recordSale(
           status < 500 &&
           status !== 401 &&
           !isConnectionError(err);
+        if (refused || id === null) {
+          await updateShiftSale(payload, "cancelled").catch(console.error);
+        }
         if (refused) {
           if (id !== null) {
             await setTransactionStatus(id, "cancelled", errorText(err));
@@ -456,6 +654,7 @@ export async function recordSale(
           if (invoice) {
             await giveBackInvoice(branchId, invoice).catch(console.error);
           }
+          await setStock(branchId, before).catch(console.error);
           throw new Error(errorText(err));
         }
         if (id === null) {
@@ -492,7 +691,7 @@ export function startPosSync(branchId: number): () => void {
   let changed: ReturnType<typeof setTimeout> | undefined;
   let wait = 3000;
 
-  if (branch !== branchId) set({ catalog: null, online: null });
+  if (branch !== branchId) set({ catalog: null, online: null, stock: {} });
   branch = branchId;
 
   const cycle = async () => {
@@ -504,6 +703,12 @@ export function startPosSync(branchId: number): () => void {
       );
     }
     if (!stopped) await syncSales();
+    const cashier = currentCashierId();
+    if (!stopped && state.online && cashier) {
+      await refreshShift(branchId, cashier).catch((err) =>
+        console.error("No shift summary from the server:", err),
+      );
+    }
   };
 
   const connect = () => {
@@ -547,8 +752,13 @@ export function startPosSync(branchId: number): () => void {
         () => undefined,
       );
       if (!stopped && saved && !state.catalog) set({ catalog: saved });
+      const stock = await kvGet<StockLeft>(stockKey(branchId)).catch(
+        () => undefined,
+      );
+      if (!stopped && stock) set({ stock });
     }
     await loadUnsent().catch(console.error);
+    await loadUnsentEvents().catch(console.error);
     await cycle();
     connect();
   })();

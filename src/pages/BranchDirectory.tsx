@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import Lottie from "lottie-react";
 import ManagerPasscodeModal from "@/components/food/modals/security/ManagerPasscodeModal";
 import type { VerifiedUser } from "@/store/api/User";
+import { isTerminalLogin } from "@/utils/roles";
 import { useSelector } from "react-redux";
 import type { RootState } from "@/store";
 import { useGetClientDetailsQuery } from "@/store/api/Admin";
@@ -32,7 +33,7 @@ export default function DirectorySelection() {
   const [roleId, setRoleId] = useState<number>(() =>
     parseInt(localStorage.getItem("role") ?? "0"),
   );
-  const isRestrictedRole = [3, 4].includes(roleId);
+  const isRestrictedRole = !isTerminalLogin(roleId);
 
   const currentBranch = useSelector((state: RootState) => state.auth.branch);
 
@@ -87,7 +88,7 @@ export default function DirectorySelection() {
           id: "reports",
           name: "Managers Access",
           animation: animations.reports,
-          path: "/bm/dashboard-sales",
+          path: "/bm/dashboard",
           textMessage: "Select user and enter PIN to access Reports",
           digitCount: 6,
         },

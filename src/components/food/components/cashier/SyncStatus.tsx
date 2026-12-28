@@ -13,6 +13,7 @@ import {
   sendReviewedSale,
   syncSales,
   usePos,
+  type UnsentEvent,
   type UnsentSale,
 } from "@/services/posSync";
 import { formatCurrency } from "@/function/reusables/reuseables";
@@ -25,6 +26,13 @@ const when = (value: string | number) =>
     minute: "2-digit",
   });
 
+const EVENT_NAMES: Record<UnsentEvent["kind"], string> = {
+  open: "Cash fund",
+  break_start: "Break started",
+  break_end: "Break ended",
+  close: "End of Day",
+};
+
 export default function SyncStatus() {
   const online = usePos((s) => s.online);
   const catalog = usePos((s) => s.catalog);
@@ -32,6 +40,7 @@ export default function SyncStatus() {
   const refreshing = usePos((s) => s.refreshing);
   const error = usePos((s) => s.catalogError);
   const unsent = usePos((s) => s.unsent);
+  const events = usePos((s) => s.unsentEvents);
   const [busy, setBusy] = useState(false);
 
   const waiting = unsent.filter((s) => !s.needsReview);
@@ -114,7 +123,10 @@ export default function SyncStatus() {
               {waiting.length} {waiting.length === 1 ? "sale" : "sales"} to send
             </span>
           )}
-          {review.length > 0 && <AlertTriangle size={16} />}
+          {waiting.length === 0 && events.length > 0 && (
+            <span>{events.length} to send</span>
+          )}
+          {(review.length > 0 || events.some((e) => e.error)) && <AlertTriangle size={16} />}
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -148,6 +160,26 @@ export default function SyncStatus() {
               Waiting to be sent ({waiting.length})
             </h3>
             <ul className="divide-y">{waiting.map(row)}</ul>
+          </>
+        )}
+        {events.length > 0 && (
+          <>
+            <h3 className="mt-4 text-sm font-semibold">
+              Shifts and breaks waiting ({events.length})
+            </h3>
+            <ul className="divide-y">
+              {events.map((e) => (
+                <li key={e.ref} className="py-2 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <span className="text-gray-600">
+                      {when(e.at)} {e.cashierName}
+                    </span>
+                    <span className="font-semibold">{EVENT_NAMES[e.kind]}</span>
+                  </div>
+                  {e.error && <p className="text-xs text-red-600">{e.error}</p>}
+                </li>
+              ))}
+            </ul>
           </>
         )}
         {review.length > 0 && (
